@@ -4464,9 +4464,13 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--prepare-commit-uri", required=True)
 
 
-def _parser() -> argparse.ArgumentParser:
+def _parser(
+    commands: tuple[str, ...] = ("prepare", "train", "evaluate", "verify"),
+) -> argparse.ArgumentParser:
+    """Build the stage parser; extensions reuse every #1041 flag unchanged."""
+
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "train", "evaluate", "verify"))
+    parser.add_argument("command", choices=commands)
     parser.add_argument("--native", action="store_true", help=argparse.SUPPRESS)
     _add_common_arguments(parser)
     parser.add_argument(
@@ -4520,7 +4524,11 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _validate_arguments(args: argparse.Namespace) -> None:
+def _validate_arguments(
+    args: argparse.Namespace,
+    *,
+    reference_feedback_modes: frozenset[str] = frozenset({"hybrid"}),
+) -> None:
     if not args.workspace.is_absolute():
         raise ValueError("workspace must be an absolute worker path")
     if args.action_horizon < 1 or args.batch_size < 1 or args.complete_train_passes < 1:
@@ -4569,8 +4577,14 @@ def _validate_arguments(args: argparse.Namespace) -> None:
             raise ValueError(
                 f"reference input mode requires {expected_profile}, not {args.data_config}"
             )
-        if args.feedback_mode != "hybrid":
-            raise ValueError("reference input mode requires hybrid feedback weighting")
+        # This workflow's reference recipe is hybrid weighting. Extensions that
+        # read only observed episode outcomes (RECAP) explicitly allow outcome.
+        if args.feedback_mode not in reference_feedback_modes:
+            raise ValueError(
+                "reference input mode requires "
+                + " or ".join(sorted(reference_feedback_modes))
+                + " feedback"
+            )
         if args.feedback_uri:
             raise ValueError(
                 "reference input mode owns its source-bound feedback document"

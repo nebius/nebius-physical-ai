@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import math
@@ -9,7 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping
 
 import numpy as np
 
@@ -17,6 +18,15 @@ from npa.workbench.groot.offline_feedback import (
     OfflineManifest,
     dataset_digest,
     file_digest,
+)
+from npa.workbench.groot.recap_conditioning import (
+    ConditioningContract,
+    apply_indicator,
+    contract_sha256,
+    marker_text,
+    sidecar_sha256,
+    text_list_marker_counts,
+    write_sidecar,
 )
 
 GROOT_N15_REF = "4af2b622892f7dcb5aae5a3fb70bcb02dc217b96"
@@ -27,17 +37,20 @@ class FeedbackDataset:
 
     Args:
         native: Native N1.5 LeRobotSingleDataset instance.
-        manifest: Validated weights and split membership.
+        manifest: Validated weights and split membership. Recap manifests also
+            supply the conditioning contract and a per-frame indicator.
         split: Requested split; evaluation weights are always one.
     Returns:
         None.
     Raises:
-        ValueError: Native frame identities differ from the prepared manifest.
+        ValueError: Native frame identities differ from the prepared manifest,
+            or a recap contract does not match its recorded hash.
     """
 
     def __init__(self, native, manifest: OfflineManifest, split: str = "train"):
         self.native = native
         self.horizon = manifest.action_horizon
+        self.contract = _recap_contract(manifest)
         episodes = {episode.episode_index: episode for episode in manifest.episodes}
         expected = {
             (e.episode_index, frame)
@@ -60,13 +73,25 @@ class FeedbackDataset:
 
     def __getitem__(self, index):
         native_index, episode, frame = self.samples[index]
-        sample = dict(self.native[native_index])
+        sample = dict(self._native_sample(native_index, episode, frame))
         mask = np.asarray(sample["action_mask"]).copy()
         if mask.ndim != 2 or mask.shape[0] != self.horizon:
             raise ValueError("native action_mask differs from manifest action horizon")
         valid = np.arange(self.horizon) + frame < episode.length
         sample["action_mask"] = mask * valid[:, None]
         sample["offline_weight"] = episode.weights[frame]
+        return sample
+
+    def _native_sample(self, native_index, episode, frame):
+        if self.contract is None:
+            return self.native[native_index]
+        # Mirrors native LeRobotSingleDataset.__getitem__ with the advantage
+        # marker inserted between raw step decoding and the native transforms.
+        raw = self.native.get_step_data(episode.episode_index, frame)
+        indicator = episode.conditioning[frame]
+        sample = self.native.transforms(apply_indicator(raw, self.contract, indicator))
+        if "eagle_content" not in sample:
+            raise ValueError("native transform did not produce N1.5 processor inputs")
         return sample
 
     def set_epoch(self, epoch):
@@ -80,6 +105,15 @@ class FeedbackDataset:
             None.
         """
         self.native.set_epoch(epoch)
+
+
+def _recap_contract(manifest):
+    if manifest.mode != "recap":
+        return None
+    contract = ConditioningContract.model_validate(manifest.conditioning["contract"])
+    if contract_sha256(contract) != manifest.conditioning["contract_sha256"]:
+        raise ValueError("recap manifest contract hash mismatch")
+    return contract
 
 
 class FeedbackCollator:
@@ -179,6 +213,7 @@ def train_offline(
     checkpoint_steps: int | None = None,
     resume_from_checkpoint: Path | None = None,
     checkpoint_sync: Callable[[Path, int], None] | None = None,
+    conditioning_bindings: Mapping[str, str] | None = None,
 ) -> dict:
     """Fine-tune a staged N1.5 checkpoint using only prepared training frames.
 
@@ -202,13 +237,21 @@ def train_offline(
         checkpoint_sync: Optional callback run only after Trainer has saved a
             complete checkpoint directory. It can mirror the checkpoint to
             durable operator storage without changing model semantics.
+        conditioning_bindings: Required for recap manifests and rejected
+            otherwise. Must contain ``labels_sha256``, ``value_model_sha256``,
+            and ``reward_config_sha256`` equal to the manifest binding, and may
+            contain ``groot_revision`` and ``base_checkpoint_sha256``, which must
+            equal the pinned revision and staged base checkpoint. They are
+            written with the candidate digest into the conditioning sidecar.
     Returns:
         Receipt identifying the trained checkpoint, without claiming robot evaluation.
     Raises:
-        ValueError: Inputs, source pin, checkpoint, or CUDA runtime are incompatible.
+        ValueError: Inputs, source pin, checkpoint, conditioning bindings, or
+            CUDA runtime are incompatible.
         OSError: Dataset, checkpoint, or output cannot be accessed.
     """
     manifest = OfflineManifest.model_validate_json(manifest_path.read_text())
+    recap_bindings = _validate_conditioning_bindings(manifest, conditioning_bindings)
     _validate_training_paths(
         dataset_root, manifest_path, base_model, output_dir, resume_from_checkpoint
     )
@@ -218,6 +261,10 @@ def train_offline(
     _validate_video_backend(video_backend)
     runtime = _load_native_runtime(groot_source)
     base_digest = checkpoint_digest(base_model)
+    if recap_bindings is not None and (
+        recap_bindings.setdefault("base_checkpoint_sha256", base_digest) != base_digest
+    ):
+        raise ValueError("conditioning base_checkpoint_sha256 differs from base model")
     manifest_digest = file_digest(manifest_path)
     runtime["set_seed"](seed)
     train_dataset, eval_dataset, config = _load_training_dataset(
@@ -250,6 +297,9 @@ def train_offline(
     reload_evidence = _verify_candidate_reload(
         runtime, output_dir, config, manifest.action_horizon
     )
+    conditioning = _write_conditioning_sidecar(
+        output_dir, train_dataset.contract, manifest, recap_bindings
+    )
     training_config = {
         "data_config": data_config,
         "embodiment_tag": embodiment_tag,
@@ -273,7 +323,56 @@ def train_offline(
         terminal_mask,
         checkpoint_steps,
         resume_from_checkpoint,
+        conditioning,
     )
+
+
+def _validate_conditioning_bindings(manifest, bindings):
+    """Require caller-supplied recap provenance that agrees with the manifest."""
+
+    if manifest.mode != "recap":
+        if bindings is not None:
+            raise ValueError("conditioning_bindings are only valid for recap manifests")
+        return None
+    if bindings is None:
+        raise ValueError("recap manifests require conditioning_bindings")
+    required = {"labels_sha256", "value_model_sha256", "reward_config_sha256"}
+    optional = {"groot_revision", "base_checkpoint_sha256"}
+    if not required <= set(bindings) <= required | optional:
+        raise ValueError("conditioning_bindings have missing or unknown keys")
+    for key in required:
+        if bindings[key] != manifest.conditioning[key]:
+            raise ValueError(f"conditioning {key} differs from the recap manifest")
+    checked = dict(bindings)
+    if checked.setdefault("groot_revision", GROOT_N15_REF) != GROOT_N15_REF:
+        raise ValueError("conditioning groot_revision differs from the pinned source")
+    return checked
+
+
+def _write_conditioning_sidecar(output, contract, manifest, bindings):
+    """Bind the trained candidate to its contract and recap provenance."""
+
+    if bindings is None:
+        return None
+    candidate = checkpoint_digest(output)
+    sidecar = write_sidecar(
+        output, contract, {**bindings, "candidate_checkpoint_sha256": candidate}
+    )
+    counts = {}
+    for split in ("train", "eval"):
+        labels = [
+            label
+            for episode in manifest.episodes
+            if episode.split == split
+            for label in episode.conditioning
+        ]
+        counts[f"{split}_positive_frames"] = labels.count("positive")
+        counts[f"{split}_negative_frames"] = labels.count("negative")
+    return {
+        "contract_sha256": contract_sha256(contract),
+        "sidecar_sha256": sidecar,
+        **counts,
+    }
 
 
 def _validate_training_paths(
@@ -464,7 +563,7 @@ def _terminal_mask_evidence(dataset):
             raise ValueError("native reader did not decode an observation video")
         if "eagle_content" not in sample:
             raise ValueError("native transform did not produce N1.5 processor inputs")
-        return {
+        evidence = {
             "episode_index": episode.episode_index,
             "frame_index": frame,
             "valid_action_horizon_steps": int(row_is_valid.sum()),
@@ -472,7 +571,31 @@ def _terminal_mask_evidence(dataset):
             "decoded_observation_shapes": decoded,
             "transformed_model_input": "eagle_content",
         }
+        if dataset.contract is not None:
+            evidence["conditioning"] = _marker_evidence(
+                sample, dataset.contract, episode.conditioning[frame]
+            )
+        return evidence
     raise ValueError("training split has no terminal frame")
+
+
+def _marker_evidence(sample, contract, indicator):
+    """Prove the transformed prompt carries only this sample's label marker."""
+
+    counts = dict(
+        zip(("positive", "negative"), text_list_marker_counts(sample, contract))
+    )
+    other = "negative" if indicator == "positive" else "positive"
+    if counts[indicator] != 1 or counts[other] != 0:
+        raise ValueError("transformed prompt does not carry exactly its label marker")
+    return {
+        "indicator": indicator,
+        "marker_sha256": hashlib.sha256(
+            marker_text(contract, indicator).encode()
+        ).hexdigest(),
+        "label_marker_count": counts[indicator],
+        "other_marker_count": counts[other],
+    }
 
 
 def _create_trainer(
@@ -617,6 +740,7 @@ def _write_training_receipt(
     terminal_mask,
     checkpoint_steps,
     resume_from_checkpoint,
+    conditioning=None,
 ):
     if not math.isfinite(result.training_loss):
         raise ValueError("training produced a nonfinite loss")
@@ -638,11 +762,7 @@ def _write_training_receipt(
     receipt = {
         "schema_version": "npa.groot-offline-training/v1",
         "training_config": training_config,
-        "objective": (
-            "uniform-behavior-cloning"
-            if manifest.mode == "uniform"
-            else f"{manifest.mode}-weighted-flow-matching"
-        ),
+        "objective": _training_objective(manifest.mode),
         "upstream_ref": GROOT_N15_REF,
         "dataset_sha256": manifest.dataset_sha256,
         "manifest_sha256": manifest_digest,
@@ -672,8 +792,18 @@ def _write_training_receipt(
         },
         "robot_evaluation_performed": False,
     }
+    if conditioning is not None:
+        receipt["conditioning"] = conditioning
     (output / "offline-training.json").write_text(json.dumps(receipt, indent=2) + "\n")
     return receipt
+
+
+def _training_objective(mode):
+    if mode == "uniform":
+        return "uniform-behavior-cloning"
+    if mode == "recap":
+        return "recap-advantage-conditioned-flow-matching"
+    return f"{mode}-weighted-flow-matching"
 
 
 def checkpoint_digest(checkpoint: Path) -> str:
@@ -704,3 +834,20 @@ def checkpoint_digest(checkpoint: Path) -> str:
         relative = path.relative_to(checkpoint).as_posix().encode()
         digest.update(relative + b"\0" + bytes.fromhex(file_digest(path)))
     return digest.hexdigest()
+
+
+def conditioned_checkpoint_digest(checkpoint: Path) -> str:
+    """Bind checkpoint weights to the RECAP conditioning sidecar used with them.
+
+    Args:
+        checkpoint: Native checkpoint directory containing the sidecar.
+    Returns:
+        SHA-256 over the raw bytes of ``checkpoint_digest`` followed by the
+        sidecar file digest.
+    Raises:
+        ValueError: Weights or the conditioning sidecar are missing.
+        OSError: Checkpoint files cannot be read.
+    """
+    weights = checkpoint_digest(checkpoint)
+    sidecar = sidecar_sha256(checkpoint)
+    return hashlib.sha256(bytes.fromhex(weights) + bytes.fromhex(sidecar)).hexdigest()
