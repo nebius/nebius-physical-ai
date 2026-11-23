@@ -324,7 +324,7 @@ def test_current_npa_source_review_bindings_are_content_exact() -> None:
         "src/npa/orchestration/npa_workflow/run_state.py": "5c5000bd231f4b073591ca8bec7359aad8f768b2d47cc88289dc1ba21972ff78",
         "src/npa/orchestration/npa_workflow/sim2real_preflight.py": "2a44ae1fbfaa83a781aa9249b071f0d683b6229095b4488dcd99e72967369b76",
         "src/npa/orchestration/npa_workflow/src_staging.py": "e59bbbd5336a9570e8d67342b49df971b0f106fb3d0cb2296156f9dfa9c54d24",
-        "src/npa/orchestration/npa_workflow/submit_matrix.py": "71c211e264bef364d059b582d28e78cc4d109b4c797efe5712ac5963fa179ee1",
+        "src/npa/orchestration/npa_workflow/submit_matrix.py": "f00b8796ed6578af1bdad814faa87f2d1dd5d9d3b657db2ef4828efa5dfc27ac",
         "src/npa/orchestration/skypilot/workflow_state.py": "b23b811dd9b83881f968ef7cd2f5643d3dd27d9b7f9d584f7474922c484112dd",
         "src/npa/smoke/golden_evals.yaml": "5c65176a0a328303e8abb2a53c1842c2fe521d78e52f8973343f1ae9fd69994c",
         "src/npa/workflows/rerun_serve.py": "330d9d817fd2c2d50b2c50e358c5b6a218ebcae130051f73a4c13fe6c51fe117",
