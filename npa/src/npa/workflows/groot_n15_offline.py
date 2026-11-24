@@ -330,7 +330,12 @@ def _bootstrap_native_runtime(args: argparse.Namespace) -> Path:
             "runtime root exists without a complete native marker"
         )
     root.mkdir(parents=True)
-    _run(["apt-get", "update"])
+    apt_environment = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+    # The scheduler's own pod setup treats individual apt failures as optional,
+    # so an install it timed out can leave dpkg half-configured. Finish pending
+    # configuration first; on a clean package database this is a no-op.
+    _run(["dpkg", "--configure", "-a"], env=apt_environment)
+    _run(["apt-get", "update"], env=apt_environment)
     _run(
         [
             "apt-get",
@@ -351,7 +356,8 @@ def _bootstrap_native_runtime(args: argparse.Namespace) -> Path:
             "python3-dev",
             "python3-pip",
             "python3-venv",
-        ]
+        ],
+        env=apt_environment,
     )
     venv = root / "venv"
     _run([native_python, "-m", "venv", str(venv)])
