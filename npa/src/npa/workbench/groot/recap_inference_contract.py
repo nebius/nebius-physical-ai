@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from npa.workbench.groot.offline_feedback import file_digest
+from npa.workbench.groot.recap_conditioning import sidecar_sha256
 
 INFERENCE_CONTRACT_NAME = "inference-contract.json"
 
@@ -60,11 +61,15 @@ def load_inference_contract(
         ValueError: Evidence is absent, invalid or names a different checkpoint.
     """
     path = checkpoint / INFERENCE_CONTRACT_NAME
-    if training_receipt is None and path.is_file():
+    if path.is_file():
         contract = InferenceContract.model_validate(_read_document(path))
+        if training_receipt is not None:
+            derived = _contract_from_receipt(training_receipt, checkpoint)
+            if derived != contract:
+                raise ValueError("receipt differs from the recorded inference contract")
     else:
         receipt = training_receipt or checkpoint / "offline-training.json"
-        contract = _contract_from_receipt(receipt)
+        contract = _contract_from_receipt(receipt, checkpoint)
     if contract.candidate_checkpoint_sha256 != checkpoint_sha256:
         raise ValueError("inference contract checkpoint mismatch")
     if contract.groot_revision != groot_revision:
@@ -85,7 +90,7 @@ def _read_document(path):
     return payload
 
 
-def _contract_from_receipt(path):
+def _contract_from_receipt(path, checkpoint):
     receipt = _read_document(path)
     if (
         receipt.get("schema_version") != "npa.groot-offline-training/v1"
@@ -93,6 +98,12 @@ def _contract_from_receipt(path):
         or not isinstance(receipt.get("training_config"), dict)
     ):
         raise ValueError("inference requires an original RECAP training receipt")
+    if "conditioning" in receipt:
+        conditioning = receipt["conditioning"]
+        if not isinstance(conditioning, dict) or conditioning.get(
+            "sidecar_sha256"
+        ) != sidecar_sha256(checkpoint):
+            raise ValueError("training receipt conditioning sidecar mismatch")
     config = receipt["training_config"]
     return InferenceContract.model_validate(
         {

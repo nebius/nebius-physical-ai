@@ -161,7 +161,11 @@ without a marker is out of distribution.
 Legacy v1 exports remain verifiable as historical artifacts. To use them with
 the updated inference entrypoint, re-export into a **new** directory using the
 original training receipt. This is CPU file processing; it preserves weights,
-normalization metadata, conditioning sidecar, and the old export:
+normalization metadata, conditioning sidecar, and the old export. Re-export
+first verifies the source bundle's original manifest and retains all its
+provenance bindings. Conflicting bindings, altered source files, or a receipt
+whose recorded conditioning sidecar differs are refused before creating the
+new directory. Re-exporting v2 also preserves its verified inference contract:
 
 ```python
 from pathlib import Path

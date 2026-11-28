@@ -15,6 +15,7 @@ from npa.workbench.groot.offline_training import (
 from npa.workbench.groot.recap_conditioning import (
     SIDECAR_RELATIVE_PATH,
     ConditioningContract,
+    sidecar_sha256,
     write_sidecar,
 )
 from npa.workbench.groot.recap_infer import (
@@ -36,9 +37,9 @@ def _checkpoint(root: Path, *, sidecar=True) -> Path:
     (root / "experiment_cfg").mkdir()
     (root / "experiment_cfg/metadata.json").write_text('{"new_embodiment": {}}')
     (root / "optimizer.pt").write_bytes(b"not exported")
-    _write_receipt(root)
     if sidecar:
         write_sidecar(root, ConditioningContract(), _bindings(root))
+    _write_receipt(root)
     return root
 
 
@@ -54,6 +55,8 @@ def _write_receipt(root, **overrides):
         },
         **overrides,
     }
+    if (root / SIDECAR_RELATIVE_PATH).exists():
+        receipt.setdefault("conditioning", {"sidecar_sha256": sidecar_sha256(root)})
     (root / "offline-training.json").write_text(json.dumps(receipt))
 
 
@@ -526,3 +529,110 @@ def test_wrong_embodiment_is_rejected_before_native_import(tmp_path, native):
             embodiment_tag="other_embodiment",
         )
     assert state["runtime_source"] is None
+
+
+@pytest.mark.parametrize("source_schema", ["legacy", "v2"])
+def test_reexport_refuses_tampered_source_before_creating_destination(
+    tmp_path, source_schema
+):
+    candidate, source = _legacy_export(tmp_path)
+    if source_schema == "v2":
+        source = tmp_path / "source-v2"
+        export_bundle(candidate, source, bindings={})
+        path = source / "inference-contract.json"
+        payload = json.loads(path.read_text())
+        payload["data_config"] = "changed-selector"
+    else:
+        path = source / SIDECAR_RELATIVE_PATH
+        payload = json.loads(path.read_text())
+        payload["bindings"]["labels_sha256"] = "9" * 64
+    path.write_text(json.dumps(payload))
+    destination = tmp_path / "destination"
+    kwargs = (
+        {"training_receipt": candidate / "offline-training.json"}
+        if source_schema == "legacy"
+        else {}
+    )
+    with pytest.raises(ValueError, match="digest"):
+        export_bundle(source, destination, bindings={}, **kwargs)
+    assert not destination.exists()
+
+
+def test_reexport_preserves_source_provenance_bindings(tmp_path):
+    candidate, source = _legacy_export(tmp_path)
+    path = source / "export-manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["bindings"] = {"training_commit_candidate_sha256": "6" * 64}
+    path.write_text(json.dumps(manifest))
+    result = export_bundle(
+        source,
+        tmp_path / "destination",
+        bindings={},
+        training_receipt=candidate / "offline-training.json",
+    )
+    assert result["bindings"] == manifest["bindings"]
+
+
+def test_reexport_rejects_replacing_source_provenance(tmp_path):
+    candidate, source = _legacy_export(tmp_path)
+    path = source / "export-manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["bindings"] = {"training_commit_candidate_sha256": "6" * 64}
+    path.write_text(json.dumps(manifest))
+    destination = tmp_path / "destination"
+    with pytest.raises(ValueError, match="source manifest"):
+        export_bundle(
+            source,
+            destination,
+            bindings={"training_commit_candidate_sha256": "7" * 64},
+            training_receipt=candidate / "offline-training.json",
+        )
+    assert not destination.exists()
+
+
+def test_export_rejects_receipt_with_another_conditioning_sidecar(tmp_path):
+    candidate = _checkpoint(tmp_path / "candidate")
+    _write_receipt(candidate, conditioning={"sidecar_sha256": "0" * 64})
+    destination = tmp_path / "destination"
+    with pytest.raises(ValueError, match="receipt.*sidecar"):
+        export_bundle(candidate, destination, bindings={})
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize("with_receipt", [False, True])
+def test_reexport_v2_preserves_verified_inference_contract(tmp_path, with_receipt):
+    candidate = _checkpoint(tmp_path / "candidate")
+    source = tmp_path / "source"
+    export_bundle(
+        candidate, source, bindings={"training_commit_candidate_sha256": "6" * 64}
+    )
+    kwargs = (
+        {"training_receipt": candidate / "offline-training.json"}
+        if with_receipt
+        else {}
+    )
+    manifest = export_bundle(source, tmp_path / "destination", bindings={}, **kwargs)
+    assert manifest == verify_export_bundle(tmp_path / "destination")
+    assert manifest == verify_export_bundle(source)
+
+
+def test_reexport_v2_refuses_replacement_inference_settings_from_receipt(tmp_path):
+    candidate = _checkpoint(tmp_path / "candidate")
+    source = tmp_path / "source"
+    export_bundle(candidate, source, bindings={})
+    _write_receipt(
+        candidate,
+        training_config={
+            "data_config": "different",
+            "embodiment_tag": "new_embodiment",
+        },
+    )
+    destination = tmp_path / "destination"
+    with pytest.raises(ValueError, match="recorded inference contract"):
+        export_bundle(
+            source,
+            destination,
+            bindings={},
+            training_receipt=candidate / "offline-training.json",
+        )
+    assert not destination.exists()

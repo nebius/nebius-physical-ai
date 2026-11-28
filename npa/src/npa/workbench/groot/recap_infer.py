@@ -238,7 +238,8 @@ def export_bundle(
         candidate_dir: Trained RECAP checkpoint directory.
         destination: New bundle directory.
         bindings: Provenance strings to record; keys shared with the sidecar
-            bindings must carry identical values.
+            or a source export must carry identical values. Verified source
+            export bindings are always preserved.
         training_receipt: Original offline-training.json for a legacy export;
             defaults to the trained checkpoint's own receipt or compact contract.
     Returns:
@@ -252,6 +253,7 @@ def export_bundle(
     destination = Path(destination)
     if destination.exists():
         raise FileExistsError(destination)
+    bindings = _source_export_bindings(candidate_dir, bindings)
     checkpoint_sha = checkpoint_digest(candidate_dir)
     contract, payload = load_sidecar(
         candidate_dir, expected_candidate_checkpoint_sha256=checkpoint_sha
@@ -290,6 +292,16 @@ def export_bundle(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )
     return manifest
+
+
+def _source_export_bindings(candidate_dir, bindings):
+    inherited = {}
+    if (candidate_dir / EXPORT_MANIFEST_NAME).exists():
+        inherited = verify_export_bundle(candidate_dir)["bindings"]
+    for key, value in bindings.items():
+        if key in inherited and inherited[key] != value:
+            raise ValueError(f"export binding {key} differs from source manifest")
+    return {**inherited, **bindings}
 
 
 def _check_export_bindings(bindings, sidecar_bindings):
