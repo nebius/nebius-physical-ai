@@ -268,7 +268,11 @@ def _fake_train_offline(**kwargs: Any) -> dict[str, Any]:
     output = Path(kwargs["output_dir"])
     _write_checkpoint(output, f"trained-{manifest.mode}".encode())
     receipt: dict[str, Any] = {
+        "schema_version": "npa.groot-offline-training/v1",
+        "upstream_ref": offline_training.GROOT_N15_REF,
         "training_config": {
+            "data_config": kwargs["data_config"],
+            "embodiment_tag": kwargs["embodiment_tag"],
             "batch_size": kwargs["batch_size"],
             "learning_rate": kwargs["learning_rate"],
             "seed": kwargs["seed"],
@@ -281,7 +285,7 @@ def _fake_train_offline(**kwargs: Any) -> dict[str, Any]:
         "optimizer_steps": kwargs["max_steps"],
         "train_frames": sum(e.length for e in manifest.episodes if e.split == "train"),
         "eval_frames": sum(e.length for e in manifest.episodes if e.split == "eval"),
-        "objective": manifest.mode,
+        "objective": offline_training._training_objective(manifest.mode),
     }
     if bindings is not None:
         contract = ConditioningContract.model_validate(
@@ -582,8 +586,13 @@ def test_fake_native_chain_produces_bound_and_read_back_artifacts(chain) -> None
     assert all(
         all(checks.values()) for checks in receipt["matched_comparisons"].values()
     )
-    assert receipt["arms"]["recap-candidate"]["objective"] == "recap"
-    assert receipt["arms"]["ordinary-bc-control"]["objective"] == "uniform"
+    assert receipt["arms"]["recap-candidate"]["objective"] == (
+        "recap-advantage-conditioned-flow-matching"
+    )
+    assert (
+        receipt["arms"]["ordinary-bc-control"]["objective"]
+        == "uniform-behavior-cloning"
+    )
 
     evaluated = _run(chain, "evaluate")
     assert evaluated["conditioning_sensitivity"]["frames_with_any_difference"] == sum(

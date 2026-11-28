@@ -138,7 +138,11 @@ The candidate checkpoint carries `experiment_cfg/recap_conditioning.json`,
 which binds the marker contract, the chunk labels, the value model, the reward
 configuration, the N1.5 source revision, and the checkpoint digest. The
 evaluate stage exports a self-verifying bundle and reloads it in a fresh
-process:
+process. Export v2 also includes `inference-contract.json`, derived from the
+original `offline-training.json`: it records the exact `data_config`,
+`embodiment_tag`, native source revision, checkpoint digest, and receipt digest.
+Inference rejects different data-config selectors or embodiment tags before
+importing the native runtime. Use the exact selectors from this contract:
 
 ```bash
 python -m npa.workbench.groot.recap_infer \
@@ -153,6 +157,28 @@ loads the checkpoint with the same loader, normalization metadata, and seeded
 marker, refuses a checkpoint without a matching sidecar, and refuses an
 observation whose instruction already carries a marker. Querying the candidate
 without a marker is out of distribution.
+
+Legacy v1 exports remain verifiable as historical artifacts. To use them with
+the updated inference entrypoint, re-export into a **new** directory using the
+original training receipt. This is CPU file processing; it preserves weights,
+normalization metadata, conditioning sidecar, and the old export:
+
+```python
+from pathlib import Path
+from npa.workbench.groot.recap_infer import export_bundle, verify_export_bundle
+
+export_bundle(
+    Path("legacy-export"), Path("export-with-inference-contract"),
+    bindings={}, training_receipt=Path("original-offline-training.json"),
+)
+verify_export_bundle(Path("export-with-inference-contract"))
+```
+
+A raw training checkpoint can derive the same contract from its own original
+receipt. An absent or mismatched receipt fails closed; do not reconstruct one
+from guessed settings. A data-config selector identifies trusted executable code;
+keep custom adapter code and the NPA implementation at the versions used for
+training. The selector check does not verify an arbitrary custom module's bytes.
 
 ## Model source and private checkpoints
 

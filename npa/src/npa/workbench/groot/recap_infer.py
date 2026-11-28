@@ -40,7 +40,13 @@ from npa.workbench.groot.recap_conditioning import (
     sidecar_sha256,
 )
 
-EXPORT_SCHEMA = "npa.groot.recap.export/v1"
+from npa.workbench.groot.recap_inference_contract import (
+    INFERENCE_CONTRACT_NAME,
+    load_inference_contract,
+)
+
+EXPORT_SCHEMA = "npa.groot.recap.export/v2"
+LEGACY_EXPORT_SCHEMA = "npa.groot.recap.export/v1"
 EXPORT_MANIFEST_NAME = "export-manifest.json"
 INFERENCE_ENTRYPOINT = "python -m npa.workbench.groot.recap_infer"
 
@@ -83,6 +89,7 @@ class ConditionedPolicy:
             expected_groot_revision=expected_groot_revision,
             expected_candidate_checkpoint_sha256=checkpoint_digest(self.checkpoint),
         )
+        _check_inference_settings(self.checkpoint, payload, data_config, embodiment_tag)
         source = Path(groot_source).resolve()
         _verify_groot_source(source, payload["bindings"]["groot_revision"])
         runtime = _load_runtime(source)
@@ -146,6 +153,26 @@ class ConditionedPolicy:
         }
 
 
+def _check_inference_settings(checkpoint, sidecar, data_config, embodiment_tag):
+    if (checkpoint / EXPORT_MANIFEST_NAME).exists():
+        manifest = verify_export_bundle(checkpoint)
+        if manifest["schema"] == LEGACY_EXPORT_SCHEMA:
+            raise ValueError(
+                "legacy export lacks an inference contract; re-export with the "
+                "original offline-training.json receipt"
+            )
+    bindings = sidecar["bindings"]
+    contract = load_inference_contract(
+        checkpoint,
+        checkpoint_sha256=bindings["candidate_checkpoint_sha256"],
+        groot_revision=bindings["groot_revision"],
+    )
+    if data_config != contract.data_config:
+        raise ValueError("data_config differs from training's inference contract")
+    if embodiment_tag != contract.embodiment_tag:
+        raise ValueError("embodiment tag differs from training's inference contract")
+
+
 def _load_runtime(source: Path) -> dict[str, Any]:
     """Load the pinned native runtime exactly as training and evaluation do."""
 
@@ -199,7 +226,11 @@ def _seed_torch(seed):
 
 
 def export_bundle(
-    candidate_dir: Path, destination: Path, *, bindings: Mapping[str, str]
+    candidate_dir: Path,
+    destination: Path,
+    *,
+    bindings: Mapping[str, str],
+    training_receipt: Path | None = None,
 ) -> dict[str, Any]:
     """Copy a RECAP checkpoint and its sidecar into a verified export bundle.
 
@@ -208,6 +239,8 @@ def export_bundle(
         destination: New bundle directory.
         bindings: Provenance strings to record; keys shared with the sidecar
             bindings must carry identical values.
+        training_receipt: Original offline-training.json for a legacy export;
+            defaults to the trained checkpoint's own receipt or compact contract.
     Returns:
         The written ``export-manifest.json`` content.
     Raises:
@@ -224,6 +257,12 @@ def export_bundle(
         candidate_dir, expected_candidate_checkpoint_sha256=checkpoint_sha
     )
     _check_export_bindings(bindings, payload["bindings"])
+    inference = load_inference_contract(
+        candidate_dir,
+        checkpoint_sha256=checkpoint_sha,
+        groot_revision=payload["bindings"]["groot_revision"],
+        training_receipt=training_receipt,
+    )
     files = _export_files(candidate_dir)
     destination.mkdir(parents=True)
     for relative in files:
@@ -232,8 +271,13 @@ def export_bundle(
         shutil.copyfile(candidate_dir / relative, target)
     if checkpoint_digest(destination) != checkpoint_sha:
         raise ValueError("exported checkpoint differs from the candidate")
+    (destination / INFERENCE_CONTRACT_NAME).write_text(
+        json.dumps(inference.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
+    )
+    files.append(INFERENCE_CONTRACT_NAME)
     manifest = {
         "schema": EXPORT_SCHEMA,
+        "inference_contract_sha256": file_digest(destination / INFERENCE_CONTRACT_NAME),
         "conditioned_checkpoint_sha256": conditioned_checkpoint_digest(destination),
         "checkpoint_sha256": checkpoint_sha,
         "sidecar_sha256": sidecar_sha256(destination),
@@ -296,7 +340,10 @@ def verify_export_bundle(directory: Path) -> dict[str, Any]:
     """
     directory = Path(directory)
     manifest = json.loads((directory / EXPORT_MANIFEST_NAME).read_text())
-    if not isinstance(manifest, dict) or manifest.get("schema") != EXPORT_SCHEMA:
+    if not isinstance(manifest, dict) or manifest.get("schema") not in (
+        EXPORT_SCHEMA,
+        LEGACY_EXPORT_SCHEMA,
+    ):
         raise ValueError("export manifest schema mismatch")
     _verify_inventory(directory, manifest.get("files"))
     checkpoint_sha = checkpoint_digest(directory)
@@ -304,9 +351,10 @@ def verify_export_bundle(directory: Path) -> dict[str, Any]:
         raise ValueError("export checkpoint digest mismatch")
     if sidecar_sha256(directory) != manifest.get("sidecar_sha256"):
         raise ValueError("export sidecar digest mismatch")
-    contract, _ = load_sidecar(
+    contract, sidecar = load_sidecar(
         directory, expected_candidate_checkpoint_sha256=checkpoint_sha
     )
+    _verify_inference_contract(directory, manifest, sidecar)
     if contract_sha256(contract) != manifest.get("contract_sha256"):
         raise ValueError("export contract digest mismatch")
     if conditioned_checkpoint_digest(directory) != manifest.get(
@@ -314,6 +362,25 @@ def verify_export_bundle(directory: Path) -> dict[str, Any]:
     ):
         raise ValueError("export conditioned checkpoint digest mismatch")
     return manifest
+
+
+def _verify_inference_contract(directory, manifest, sidecar):
+    bindings = manifest.get("bindings")
+    if not isinstance(bindings, dict):
+        raise ValueError("export manifest bindings must be an object")
+    _check_export_bindings(bindings, sidecar["bindings"])
+    if manifest["schema"] == LEGACY_EXPORT_SCHEMA:
+        return
+    path = directory / INFERENCE_CONTRACT_NAME
+    if not path.is_file() or file_digest(path) != manifest.get(
+        "inference_contract_sha256"
+    ):
+        raise ValueError("export inference contract digest mismatch")
+    load_inference_contract(
+        directory,
+        checkpoint_sha256=sidecar["bindings"]["candidate_checkpoint_sha256"],
+        groot_revision=sidecar["bindings"]["groot_revision"],
+    )
 
 
 def _verify_inventory(directory, inventory):

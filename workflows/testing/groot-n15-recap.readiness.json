@@ -1,6 +1,6 @@
 {
   "schema_version": "workflow-readiness/v1",
-  "workflow_sha256": "d951afc0eefac7c7b6d37cb5af94dcb7ea20d810338d9fbe30977451f69c0f99",
+  "workflow_sha256": "1a84669d97f2337273c5bec59fece7c59c1dd7f160b40968199cb201b2360fe6",
   "planning": {
     "validation": {
       "status": "verified",
@@ -13,7 +13,7 @@
     },
     "task_fidelity": {
       "status": "verified",
-      "reason": "Hermetic tests bind outcome-only rewards and discounted return-to-go, train-only value support and thresholds, collection-group cross-fitting, one advantage per action chunk with N-step and full-episode estimators, explicit positive/negative text conditioning injected before the native transform, matched ordinary-BC control identity, sidecar-bound export and inference, private-checkpoint token isolation, and stage readback. They do not establish CUDA execution, value quality on real data, or policy improvement.",
+      "reason": "Hermetic tests bind outcome-only rewards and discounted return-to-go, train-only value support and thresholds, collection-group cross-fitting, one advantage per action chunk with N-step and full-episode estimators, explicit positive/negative text conditioning injected before the native transform, matched ordinary-BC control identity, sidecar-bound export and receipt-bound inference data config and embodiment, private-checkpoint token isolation, and stage readback. They do not establish CUDA execution, value quality on real data, or policy improvement.",
       "evidence": [
         "npa/tests/workflows/test_groot_n15_recap.py",
         "npa/tests/workbench/test_groot_recap_labels.py",

@@ -36,9 +36,25 @@ def _checkpoint(root: Path, *, sidecar=True) -> Path:
     (root / "experiment_cfg").mkdir()
     (root / "experiment_cfg/metadata.json").write_text('{"new_embodiment": {}}')
     (root / "optimizer.pt").write_bytes(b"not exported")
+    _write_receipt(root)
     if sidecar:
         write_sidecar(root, ConditioningContract(), _bindings(root))
     return root
+
+
+def _write_receipt(root, **overrides):
+    receipt = {
+        "schema_version": "npa.groot-offline-training/v1",
+        "objective": "recap-advantage-conditioned-flow-matching",
+        "upstream_ref": REVISION,
+        "candidate_checkpoint_sha256": checkpoint_digest(root),
+        "training_config": {
+            "data_config": "synthetic",
+            "embodiment_tag": "new_embodiment",
+        },
+        **overrides,
+    }
+    (root / "offline-training.json").write_text(json.dumps(receipt))
 
 
 def _bindings(root):
@@ -62,11 +78,12 @@ def test_export_bundle_round_trip_copies_only_inference_files(tmp_path):
         "config.json",
         "experiment_cfg/metadata.json",
         SIDECAR_RELATIVE_PATH,
+        "inference-contract.json",
         "model-00001-of-00002.safetensors",
         "model-00002-of-00002.safetensors",
         "model.safetensors.index.json",
     ]
-    assert manifest["schema"] == "npa.groot.recap.export/v1"
+    assert manifest["schema"] == "npa.groot.recap.export/v2"
     assert manifest["checkpoint_sha256"] == checkpoint_digest(candidate)
     assert manifest["conditioned_checkpoint_sha256"] == conditioned_checkpoint_digest(
         candidate
@@ -358,3 +375,154 @@ def test_cli_restores_language_list_and_writes_actions(tmp_path, native, capsys)
                 str(output),
             ]
         )
+
+
+def test_policy_refuses_a_different_data_config_before_native_import(tmp_path, native):
+    source, state = native
+    checkpoint = _checkpoint(tmp_path / "candidate")
+    receipt = {
+        "schema_version": "npa.groot-offline-training/v1",
+        "objective": "recap-advantage-conditioned-flow-matching",
+        "upstream_ref": REVISION,
+        "candidate_checkpoint_sha256": checkpoint_digest(checkpoint),
+        "training_config": {
+            "data_config": "training-config",
+            "embodiment_tag": "new_embodiment",
+        },
+    }
+    (checkpoint / "offline-training.json").write_text(json.dumps(receipt))
+    with pytest.raises(ValueError, match="data_config.*training"):
+        _policy(checkpoint, source)
+    assert state["runtime_source"] is None
+    assert state["loaded"] is None
+
+
+def test_export_inference_uses_training_settings_and_omits_full_receipt(
+    tmp_path, native
+):
+    source, state = native
+    candidate = _checkpoint(tmp_path / "candidate")
+    bundle = tmp_path / "bundle"
+    export_bundle(candidate, bundle, bindings={})
+    assert not (bundle / "offline-training.json").exists()
+    contract = json.loads((bundle / "inference-contract.json").read_text())
+    assert contract["data_config"] == "synthetic"
+    assert contract["embodiment_tag"] == "new_embodiment"
+    _policy(bundle, source)
+    assert state["loaded"] == (bundle, 16)
+
+
+@pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"candidate_checkpoint_sha256": "0" * 64}, "checkpoint mismatch"),
+        ({"upstream_ref": "0" * 40}, "revision mismatch"),
+        ({"objective": "uniform-behavior-cloning"}, "original RECAP"),
+        ({"training_config": {}}, "validation errors"),
+    ],
+)
+def test_export_refuses_unbound_training_receipt(tmp_path, overrides, message):
+    candidate = _checkpoint(tmp_path / "candidate")
+    _write_receipt(candidate, **overrides)
+    with pytest.raises(ValueError, match=message):
+        export_bundle(candidate, tmp_path / "bundle", bindings={})
+    assert not (tmp_path / "bundle").exists()
+
+
+def test_missing_training_receipt_fails_before_runtime_import(tmp_path, native):
+    source, state = native
+    checkpoint = _checkpoint(tmp_path / "candidate")
+    (checkpoint / "offline-training.json").unlink()
+    with pytest.raises(ValueError, match="original offline-training.json"):
+        _policy(checkpoint, source)
+    assert state["runtime_source"] is None
+
+
+def _legacy_export(tmp_path):
+    candidate = _checkpoint(tmp_path / "candidate")
+    bundle = tmp_path / "legacy"
+    manifest = export_bundle(candidate, bundle, bindings={})
+    (bundle / "inference-contract.json").unlink()
+    manifest["schema"] = "npa.groot.recap.export/v1"
+    manifest.pop("inference_contract_sha256")
+    manifest["files"] = [
+        entry
+        for entry in manifest["files"]
+        if entry["path"] != "inference-contract.json"
+    ]
+    (bundle / "export-manifest.json").write_text(json.dumps(manifest))
+    return candidate, bundle
+
+
+def test_legacy_bundle_verifies_but_requires_reexport_for_inference(tmp_path, native):
+    source, state = native
+    _, legacy = _legacy_export(tmp_path)
+    assert verify_export_bundle(legacy)["schema"] == "npa.groot.recap.export/v1"
+    with pytest.raises(ValueError, match="legacy export.*re-export"):
+        _policy(legacy, source)
+    assert state["runtime_source"] is None
+
+
+def test_reexport_legacy_preserves_weights_sidecar_and_old_manifest(tmp_path, native):
+    source, _ = native
+    candidate, legacy = _legacy_export(tmp_path)
+    original_manifest = (legacy / "export-manifest.json").read_bytes()
+    destination = tmp_path / "upgraded"
+    export_bundle(
+        legacy,
+        destination,
+        bindings={},
+        training_receipt=candidate / "offline-training.json",
+    )
+    assert conditioned_checkpoint_digest(destination) == conditioned_checkpoint_digest(
+        legacy
+    )
+    assert (legacy / "export-manifest.json").read_bytes() == original_manifest
+    _policy(destination, source)
+
+
+def test_export_checks_contract_integrity_and_shared_provenance(tmp_path):
+    bundle = tmp_path / "bundle"
+    export_bundle(_checkpoint(tmp_path / "candidate"), bundle, bindings={})
+    manifest_path = bundle / "export-manifest.json"
+    original = manifest_path.read_text()
+    manifest = json.loads(original)
+    manifest["inference_contract_sha256"] = "0" * 64
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="inference contract digest"):
+        verify_export_bundle(bundle)
+    manifest = json.loads(original)
+    manifest["bindings"]["groot_revision"] = "0" * 40
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="differs from the sidecar"):
+        verify_export_bundle(bundle)
+
+
+def test_wrong_data_config_export_is_rejected_before_native_import(tmp_path, native):
+    source, state = native
+    candidate = _checkpoint(tmp_path / "candidate")
+    _write_receipt(
+        candidate,
+        training_config={
+            "data_config": "other-config",
+            "embodiment_tag": "new_embodiment",
+        },
+    )
+    bundle = tmp_path / "bundle"
+    export_bundle(candidate, bundle, bindings={})
+    with pytest.raises(ValueError, match="data_config.*training"):
+        _policy(bundle, source)
+    assert state["runtime_source"] is None
+
+
+def test_wrong_embodiment_is_rejected_before_native_import(tmp_path, native):
+    source, state = native
+    checkpoint = _checkpoint(tmp_path / "candidate")
+    with pytest.raises(ValueError, match="embodiment tag.*training"):
+        ConditionedPolicy(
+            checkpoint,
+            groot_source=source,
+            data_config="synthetic",
+            embodiment_tag="other_embodiment",
+        )
+    assert state["runtime_source"] is None

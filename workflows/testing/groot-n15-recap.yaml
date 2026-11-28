@@ -469,7 +469,7 @@ states:
       - uri: "{{config.evaluation_uri}}"
         schema: npa.groot.recap.offline-action-comparison.v1
       - uri: "{{config.export_uri}}"
-        schema: npa.groot.recap.export.v1
+        schema: npa.groot.recap.export.v2
         kind: directory
       - uri: "{{config.export_reload_uri}}"
         schema: npa.groot.recap.export-reload.v1
