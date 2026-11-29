@@ -43,7 +43,7 @@ def test_portable_overlay_hashes_and_application_order(image: str) -> None:
             "aiohttp==3.14.4",
             "audioop-lts==0.2.2",
             "certifi==2026.10.19",
-            "opentelemetry-api==1.45.1",
+            "opentelemetry-api==1.45.2",
         ):
             assert requirement in lock
     assert "pillow==13.0.0" in lock
@@ -213,3 +213,37 @@ def test_cosmos_images_patch_every_bootstrap_interpreter(image: str) -> None:
     assert 'Path("/opt/uv/python").glob("*/bin/python3")' in docker
     assert '"--no-deps","--require-hashes"' in docker
     assert "flash-attn flash-attn-3-nv" in docker
+
+
+def test_soupsieve_security_floor_and_hashes_cover_openpi_overlay() -> None:
+    for suffix in ("in", "txt"):
+        content = (
+            ROOT / "openpi" / f"security-upgrades-requirements.{suffix}"
+        ).read_text()
+        assert re.search(r"^soupsieve==4\.0\.0(?:\s|$)", content, re.M)
+        if suffix == "txt":
+            entry = re.search(
+                r"^soupsieve==4\.0\.0.*?(?=^[\w.-]+==|\Z)", content, re.M | re.S
+            )
+            assert entry
+            assert {
+                "5e7494bfce90e06676cfb4c5c2cf22243e98e5cf24646bb1ecdda46d318550a0",
+                "ccd6470b256394ac44b08b86fd94b30a17d335a5335c8a3d15565f7b03d3c8cf",
+            } <= set(re.findall(r"sha256:([0-9a-f]{64})", entry.group()))
+
+
+def test_traceparent_parser_security_floor_covers_runtime_manifests() -> None:
+    from packaging.version import Version
+
+    checked = []
+    for manifest in ROOT.rglob("*requirements*"):
+        if not manifest.is_file() or manifest.suffix not in {".in", ".txt", ".lock"}:
+            continue
+        for version in re.findall(
+            r"^opentelemetry-api==([^\s\\;]+)", manifest.read_text(), re.M
+        ):
+            assert Version(version) >= Version("1.45.2"), str(manifest)
+            checked.append(manifest)
+    assert ROOT / "openpi" / "gcs-requirements.txt" in checked
+    assert ROOT / "common" / "sim2real-envgen-requirements.txt" in checked
+    assert ROOT / "cosmos3-ray-serve" / "security-upgrades-requirements.txt" in checked
