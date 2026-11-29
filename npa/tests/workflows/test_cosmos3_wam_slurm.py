@@ -1585,3 +1585,143 @@ def test_four_gpu_report_counts_active_devices_and_compares_runtime(tmp_path):
     baseline["hardware"]["torch"] = "different-runtime"
     with pytest.raises(ValueError, match="same runtime"):
         reporter._compare(report, baseline)
+
+
+@pytest.mark.parametrize("weight", [1, 2])
+def test_phase_plan_preserves_options_through_preflight_and_training(
+    tmp_path, monkeypatch, weight
+):
+    recipe = _load("recipe")
+    checkpoint = tmp_path / "iter_000001000"
+    for name in ("model", "optim", "scheduler", "trainer"):
+        component = checkpoint / name
+        component.mkdir(parents=True)
+        (component / ".metadata").write_bytes(b"metadata")
+        (component / "__0_0.distcp").write_bytes(b"shard")
+    run = tmp_path / "run"
+    args = recipe._parser().parse_args(
+        [
+            "plan",
+            "--shared-root",
+            str(tmp_path / "shared"),
+            "--run-dir",
+            str(run),
+            "--name",
+            f"arm{weight}",
+            "--nodes",
+            "1",
+            "--steps",
+            "1100",
+            "--hardware",
+            "rtx-pro-6000",
+            "--launcher",
+            "torchrun",
+            "--phase-weight",
+            str(weight),
+            "--phase-checkpoint",
+            str(checkpoint),
+        ]
+    )
+    recipe._plan(args)
+    settings = json.loads((run / "run.json").read_text())
+    env = recipe._environment(settings, run)
+    command = recipe._local_argv(settings, run)
+    calls = []
+    monkeypatch.setattr(
+        recipe.subprocess, "run", lambda cmd, **kwargs: calls.append(cmd)
+    )
+    recipe._preflight(settings, run, 0, command, env, None)
+    dryrun = next(cmd for cmd in calls if "--dryrun" in cmd)
+    assert (
+        dryrun[dryrun.index("--sft-toml") :] == command[command.index("--sft-toml") :]
+    )
+    dataset = "dataloader_train.dataloader.datasets.libero.dataset"
+    assert f"+{dataset}.phase_weight={weight}" in command
+    assert (
+        f"+{dataset}.phase_manifest={json.dumps(str(run / 'phase/phase-labels.json'))}"
+        in command
+    )
+    assert f"checkpoint.load_path={json.dumps(str(checkpoint))}" in command
+    assert "checkpoint.strict_resume=true" in command
+    assert "checkpoint.load_training_state=true" in command
+    latest = (
+        run
+        / "output/cosmos3_wam/libero_10"
+        / args.name
+        / "checkpoints/latest_checkpoint.txt"
+    )
+    latest.parent.mkdir(parents=True)
+    latest.write_text("iter_000001100")
+    with pytest.raises(ValueError, match="latest checkpoint"):
+        recipe._local_argv(settings, run)
+    latest.unlink()
+    assert env["PYTHONPATH"].split(os.pathsep) == [
+        str(run / "phase"),
+        str(tmp_path / "shared/framework"),
+    ]
+    (run / "phase" / "phase-labels.json").write_text("changed")
+    with pytest.raises(ValueError, match="phase input changed"):
+        recipe._local_argv(settings, run)
+
+
+def test_phase_checkpoint_rejects_model_only(tmp_path):
+    checkpoint = tmp_path / "iter_000001000"
+    model = checkpoint / "model"
+    model.mkdir(parents=True)
+    (model / ".metadata").write_bytes(b"metadata")
+    (model / "__0_0.distcp").write_bytes(b"shard")
+    with pytest.raises(ValueError, match="optim/.metadata"):
+        _load("recipe")._check_phase_checkpoint(checkpoint)
+
+
+@pytest.mark.parametrize("weight", [1, 2])
+def test_reviewed_phase_windows_repeat_only_complete_intervals(weight):
+    from itertools import accumulate
+
+    manifest = json.loads((RECIPE / "phase/phase-labels.json").read_bytes())
+    rows = manifest["episodes"]
+    assert len(rows) == 70
+    # Supply the native index layout for the 70 reviewed episodes plus one
+    # unlabelled episode. Frame decoding is checked with the real corpus separately.
+    lengths = [row["n"] - 16 for row in rows] + [20]
+    raw = SimpleNamespace(
+        _chunk_length=16,
+        _ep_vals=[r["episode"] for r in rows] + [-1],
+        _ep_starts=range(len(lengths)),
+        _valid_cum=list(accumulate(lengths)),
+        _row_task=[r["task"] for r in rows] + [0],
+    )
+    windows = _load("phase/phase_sampler").PhaseWindows(
+        SimpleNamespace(_dataset=raw), manifest, weight
+    )
+    expected = []
+    source = 0
+    for row, length in zip(rows + [None], lengths, strict=True):
+        expected.extend(range(source, source + length))
+        if weight == 2 and row:
+            expected.extend(
+                source + frame
+                for frame in range(length)
+                if row["start"] <= frame and frame + 16 <= row["stop"]
+            )
+        source += length
+    assert len(windows) == sum(lengths) + (weight - 1) * 5930
+    assert [windows.source_index(i) for i in range(len(windows))] == expected
+    with pytest.raises(IndexError):
+        windows.source_index(len(windows))
+
+
+def test_phase_windows_reject_labels_outside_training_split():
+    manifest = json.loads((RECIPE / "phase/phase-labels.json").read_bytes())
+    row = manifest["episodes"][0]
+    raw = SimpleNamespace(
+        _chunk_length=16,
+        _ep_vals=[row["episode"]],
+        _ep_starts=[0],
+        _valid_cum=[row["n"] - 16],
+        _row_task=[row["task"]],
+    )
+    with pytest.raises(ValueError, match="labels outside the target training split"):
+        _load("phase/phase_sampler").PhaseWindows(
+            SimpleNamespace(_dataset=raw), manifest, 2
+        )

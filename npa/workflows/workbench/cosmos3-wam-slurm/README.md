@@ -588,3 +588,26 @@ training steps, at least 53 for reporting). It has no automatic timeout:
 ```bash
 npa/.venv/bin/python -m pytest npa/tests/e2e/test_cosmos3_wam_slurm_live.py -q
 ```
+
+### Reproduce phase-sampler training
+
+Both arms start from the same **full native update-1,000 training checkpoint**. Set `DCP` to its `iter_000001000` directory. It must contain the DCP metadata and data shards for `model`, `optim`, `scheduler`, and `trainer`. A base model or the model-only copy used for evaluation cannot resume these runs. You need your own authorized checkpoint and the pinned training inputs. The reviewed [phase labels](phase/phase-labels.json) cover 35 drawer and 35 mug-and-pudding training episodes. The sampler verifies the corpus hashes before loading it.
+
+From the prepared training host, set `WAM_RECIPE`, `WAM_SHARED_ROOT`, and `WAM_RUN_ROOT` as in the single-host instructions. Allow about 177 GB per terminal checkpoint. Use a fresh run directory for each arm so the native trainer's latest-checkpoint pointer cannot select a different starting point.
+
+```bash
+set -eu
+export TORCH_COMPILE_DISABLE=1
+for weight in 1 2; do
+  name="libero-phase-s42-${weight}x"
+  run="$WAM_RUN_ROOT/$name"
+  "$WAM_SHARED_ROOT/framework/.venv/bin/python" "$WAM_RECIPE/recipe.py" plan \
+    --launcher torchrun --hardware rtx-pro-6000 --nodes 1 --gpus-per-node 8 \
+    --shared-root "$WAM_SHARED_ROOT" --run-dir "$run" --name "$name" \
+    --seed 42 --steps 1100 --samples-per-rank 64 --global-batch 2048 \
+    --phase-weight "$weight" --phase-checkpoint "$DCP"
+  "$WAM_SHARED_ROOT/framework/.venv/bin/python" "$run/recipe.py" run-local --run-dir "$run"
+done
+```
+
+Both arms run 100 additional optimizer updates. Across all ten tasks, a logical epoch at weight 1 visits each of the 94,250 eligible windows once. Weight 2 repeats the 5,930 windows whose 16 actions lie wholly inside a reviewed phase of the 70 labeled episodes. Both arms use the native episode shuffle. Each run snapshots its sampler and labels and checks their hashes before preflight and training. The checkpoint has no data-loader cursor, so both arms start the same seeded sampling epoch. [Paired evaluation and replay findings](../../../../docs/workbench/evidence/cosmos3-wam-rtx-libero-phase-sampler/README.md)

@@ -168,6 +168,87 @@ exec srun --ntasks={settings["nodes"]} --ntasks-per-node=1 \\
 """
 
 
+PHASE_FILES = ("phase_sampler.py", "phase-labels.json")
+
+
+def _check_phase_checkpoint(checkpoint):
+    if checkpoint.name != "iter_000001000":
+        raise ValueError("expected a full update-1,000 checkpoint named iter_000001000")
+    for name in ("model", "optim", "scheduler", "trainer"):
+        component = checkpoint / name
+        metadata = component / ".metadata"
+        if not metadata.is_file() or not metadata.stat().st_size:
+            raise ValueError(f"full update-1,000 checkpoint requires {name}/.metadata")
+        if not any(
+            p.is_file() and p.stat().st_size for p in component.glob("*.distcp")
+        ):
+            raise ValueError(
+                f"full update-1,000 checkpoint requires {name} data shards"
+            )
+
+
+def _phase_hashes(directory):
+    return {
+        name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
+        for name in PHASE_FILES
+    }
+
+
+def _phase_plan(args, settings):
+    weight = getattr(args, "phase_weight", None)
+    checkpoint = getattr(args, "phase_checkpoint", None)
+    if weight is None and checkpoint is None:
+        return None
+    if weight is None or checkpoint is None:
+        raise ValueError(
+            "phase continuation requires --phase-weight and --phase-checkpoint"
+        )
+    if settings.get("launcher") != "torchrun" or settings["seed"] != 42:
+        raise ValueError("phase continuation requires single-host torchrun and seed 42")
+    if settings["steps"] != 1100:
+        raise ValueError("phase continuation ends at optimizer update 1,100")
+    checkpoint = checkpoint.resolve()
+    _check_phase_checkpoint(checkpoint)
+    directory = Path(__file__).with_name("phase")
+    return {
+        "weight": weight,
+        "checkpoint": str(checkpoint),
+        "sha256": _phase_hashes(directory),
+    }
+
+
+def _phase_overrides(run, settings):
+    phase = settings["phase"]
+    directory = run / "phase"
+    if _phase_hashes(directory) != phase["sha256"]:
+        raise ValueError("phase input changed after planning")
+    checkpoint = Path(phase["checkpoint"])
+    _check_phase_checkpoint(checkpoint)
+    latest = (
+        run
+        / "output/cosmos3_wam/libero_10"
+        / settings["name"]
+        / "checkpoints/latest_checkpoint.txt"
+    )
+    if latest.exists():
+        raise ValueError(
+            "latest checkpoint would override update 1,000; use a fresh run directory"
+        )
+    dataset = "dataloader_train.dataloader.datasets.libero.dataset"
+    return [
+        "checkpoint.save_iter=100",
+        f"checkpoint.load_path={json.dumps(str(checkpoint))}",
+        "checkpoint.load_training_state=true",
+        "checkpoint.strict_resume=true",
+        "checkpoint.keys_to_skip_loading=[]",
+        "checkpoint.keys_not_to_resume=[]",
+        "checkpoint.load_ema_to_reg=false",
+        f"{dataset}._target_=phase_sampler.get_phase_dataset",
+        f"+{dataset}.phase_manifest={json.dumps(str(directory / 'phase-labels.json'))}",
+        f"+{dataset}.phase_weight={phase['weight']}",
+    ]
+
+
 def _plan(args):
     settings = _settings(args)
     run = args.run_dir.resolve()
@@ -177,7 +258,14 @@ def _plan(args):
     trainer = Path(__file__).with_name("trainer_rank.py")
     if local and not trainer.is_file():
         raise ValueError("missing local trainer target: trainer_rank.py")
+    phase = _phase_plan(args, settings)
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
+    if phase:
+        directory = run / "phase"
+        directory.mkdir(mode=0o700)
+        for name in PHASE_FILES:
+            shutil.copyfile(Path(__file__).with_name("phase") / name, directory / name)
+        settings["phase"] = phase
     shutil.copyfile(__file__, run / "recipe.py")
     shutil.copyfile(
         Path(__file__).with_name("distributed_preflight.py"),
@@ -231,6 +319,8 @@ def _environment(settings, run):
         IMAGINAIRE_OUTPUT_ROOT=str(run / "output"),
         OMP_NUM_THREADS="4",
     )
+    if "phase" in settings:
+        env["PYTHONPATH"] = os.pathsep.join((str(run / "phase"), env["PYTHONPATH"]))
     local = settings.get("launcher") == "torchrun"
     if local:
         if "torch_compile_disable" in settings:
@@ -276,6 +366,8 @@ def _native_options(settings, run):
             "trainer.profiling.profile_active=2",
             f"trainer.profiling.target_ranks=[{ranks}]",
         ]
+    if "phase" in settings:
+        options.extend(_phase_overrides(run, settings))
     return options
 
 
@@ -524,6 +616,12 @@ def _parser():
     plan.add_argument("--global-batch", type=int, default=2048)
     plan.add_argument("--seed", type=int, default=42)
     plan.add_argument("--profile", action="store_true")
+    plan.add_argument("--phase-weight", type=int, choices=(1, 2))
+    plan.add_argument(
+        "--phase-checkpoint",
+        type=Path,
+        help="Full training checkpoint for both phase arms",
+    )
     node = commands.add_parser(
         "run-node", help="Run one torchrun agent per allocated node"
     )
