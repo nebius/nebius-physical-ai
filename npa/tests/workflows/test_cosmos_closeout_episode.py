@@ -49,7 +49,7 @@ def test_metadata_symlink_outside_dataset(tmp_path):
     [
         (3.0, 3.85, True),
         (3.0, 3.8, False),
-        (3.0, 3.8 + inspector.TOLERANCE / 2, False),
+        (3.0, 3.8 + inspector.TOLERANCE / 2, True),
         (3.0, 3.8 - inspector.TOLERANCE / 2, False),
         (3.0, float("nan"), False),
         (float("nan"), 3.85, False),
@@ -77,3 +77,39 @@ def test_shared_camera_episode_interval(tmp_path, monkeypatch, start, end, valid
     else:
         with pytest.raises(ValueError, match="episode"):
             inspector.inspect_camera(*args)
+
+
+def test_camera_matching_tolerance_respects_decoded_episode_end(tmp_path):
+    import av
+    import numpy as np
+
+    path = tmp_path / "shared.mp4"
+    with av.open(str(path), "w") as video:
+        stream = video.add_stream("mpeg4", rate=20)
+        stream.width = stream.height = 256
+        stream.pix_fmt = "yuv420p"
+        for index in range(18):
+            color = 0 if index < 16 else 255
+            image = np.full((256, 256, 3), color, dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(image, format="rgb24")
+            for packet in stream.encode(frame):
+                video.mux(packet)
+        for packet in stream.encode():
+            video.mux(packet)
+
+    key = inspector.CAMERAS[0]
+    prefix = f"videos/{key}/"
+    episode = {
+        prefix + "from_timestamp": 0.0,
+        prefix + "to_timestamp": 0.8,
+        prefix + "chunk_index": 0,
+        prefix + "file_index": 0,
+    }
+    times = [i / 20 for i in range(17)]
+    times[-1] -= inspector.TOLERANCE / 2
+    # The state timestamp is inside the interval. Its only matching PTS is at the end.
+    with pytest.raises(ValueError, match="do not align"):
+        inspector.inspect_camera(tmp_path, path.name, episode, key, times)
+    episode[prefix + "to_timestamp"] = 0.8 + inspector.TOLERANCE / 2
+    _, report = inspector.inspect_camera(tmp_path, path.name, episode, key, times)
+    assert report["matched_frames"] == 17

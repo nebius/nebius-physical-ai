@@ -72,7 +72,7 @@ def nearest_error(time, candidates):
     )
 
 
-def decode_frames(path, key, expected):
+def decode_frames(path, key, expected, end):
     import av
 
     decoded = []
@@ -84,6 +84,9 @@ def decode_frames(path, key, expected):
                     f"{key} needs 256x256 frames with presentation timestamps"
                 )
             ts = float(frame.pts * frame.time_base)
+            # Matching tolerance must never borrow the next episode's first frame.
+            if ts >= end:
+                break
             if ts < expected[0] - 0.05:
                 continue
             if decoded and ts <= decoded[-1]:
@@ -113,11 +116,9 @@ def inspect_camera(root, template, episode, key, times):
     if not (math.isfinite(start) and math.isfinite(end) and start < end):
         raise ValueError(f"{key} needs finite, increasing episode video bounds")
     expected = [start + t for t in times]
-    # A timestamp within matching tolerance of the exclusive end could select
-    # the next episode's first frame in the shared video.
-    if not all(math.isfinite(t) for t in expected) or expected[-1] >= end - TOLERANCE:
+    if not all(math.isfinite(t) for t in expected) or expected[-1] >= end:
         raise ValueError(f"{key} window extends beyond the episode's video interval")
-    image, decoded = decode_frames(path, key, expected)
+    image, decoded = decode_frames(path, key, expected, end)
     if image is None or max(nearest_error(t, decoded) for t in expected) > TOLERANCE:
         raise ValueError(
             f"{key} camera timestamps do not align with the selected state window"
