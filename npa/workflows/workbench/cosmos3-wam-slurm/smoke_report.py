@@ -11,7 +11,7 @@ import time
 
 import uuid
 
-from recipe import RTX_PRO_6000
+from recipe import RTX_PRO_6000, _check_checkpoint_shards
 from report import _check_log_errors, _checkpoint
 
 _UPDATE = re.compile(
@@ -144,37 +144,6 @@ def _local_timing(log, node):
     }
 
 
-def _check_empty_shards(checkpoint, files):
-    empty = {name for name, entry in files.items() if entry["bytes"] == 0}
-    if not empty:
-        return
-    if any(
-        not re.fullmatch(r"scheduler/__[0-9]+_[0-9]+\.distcp", name) for name in empty
-    ):
-        raise ValueError(
-            "terminal checkpoint contains an empty file outside scheduler writer placeholders"
-        )
-    # DCP can create a writer file on every rank for replicated scheduler state.
-    # The metadata identifies which shards actually hold scheduler records.
-    from torch.distributed.checkpoint import FileSystemReader
-
-    storage = FileSystemReader(checkpoint / "scheduler").read_metadata().storage_data
-    if not storage:
-        raise ValueError("empty scheduler shards require a nonempty DCP storage map")
-    for extent in storage.values():
-        name = extent.relative_path
-        if not re.fullmatch(r"__[0-9]+_[0-9]+\.distcp", name):
-            raise ValueError("unexpected scheduler shard name in DCP metadata")
-        entry = files.get(f"scheduler/{name}")
-        if (
-            entry is None
-            or extent.offset < 0
-            or extent.length <= 0
-            or extent.offset + extent.length > entry["bytes"]
-        ):
-            raise ValueError("scheduler metadata references missing or truncated bytes")
-
-
 def summarize(run):
     settings_bytes = (run / "run.json").read_bytes()
     settings = json.loads(settings_bytes)
@@ -220,7 +189,12 @@ def summarize(run):
         / "checkpoints"
         / "iter_000000002"
     )
-    _check_empty_shards(checkpoint, checkpoint_files)
+    for name, entry in checkpoint_files.items():
+        if entry["bytes"] == 0 and not re.fullmatch(
+            r"scheduler/__[0-9]+_[0-9]+\.distcp", name
+        ):
+            raise ValueError(f"empty checkpoint file: {name}")
+    _check_checkpoint_shards(checkpoint)
     return {
         "schema": "npa.cosmos3.wam-rtx-smoke.v1",
         "run_sha256": node["run_sha256"],

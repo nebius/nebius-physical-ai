@@ -25,37 +25,60 @@ def _load(name):
     return module
 
 
+@pytest.mark.parametrize("component", ["model", "optim", "scheduler", "trainer"])
 @pytest.mark.parametrize(
-    "fault", [None, "model", "referenced_empty", "missing", "truncated", "no_records"]
+    "fault", [None, "missing", "truncated", "bad-offset", "no-records"]
 )
-def test_native_dcp_scheduler_writer_placeholders(tmp_path, monkeypatch, fault):
-    monkeypatch.syspath_prepend(str(RECIPE))
-    smoke = _load("smoke_report")
-    name = {"referenced_empty": "__1_0.distcp", "missing": "__7_0.distcp"}.get(
-        fault, "__0_0.distcp"
-    )
-    extent = SimpleNamespace(
-        relative_path=name, offset=0, length=9 if fault == "truncated" else 8
-    )
-    storage = {} if fault == "no_records" else {0: extent}
-    reader = SimpleNamespace(
-        read_metadata=lambda: SimpleNamespace(storage_data=storage)
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "torch.distributed.checkpoint",
-        SimpleNamespace(FileSystemReader=lambda _: reader),
-    )
-    files = {
-        "scheduler/__0_0.distcp": {"bytes": 8},
-        "scheduler/__1_0.distcp": {"bytes": 0},
-        "model/__0_0.distcp": {"bytes": 0 if fault == "model" else 8},
+def test_checkpoint_storage_extents(tmp_path, monkeypatch, component, fault):
+    recipe = _load("recipe")
+    directory = tmp_path / component
+    directory.mkdir()
+    (directory / ".metadata").write_bytes(b"fixture")
+    first, last = "__0_0.distcp", "__7_0.distcp"
+    for rank in range(7):
+        (directory / f"__{rank}_0.distcp").write_bytes(b"abcdefgh")
+    if fault != "missing":
+        (directory / last).write_bytes(
+            b"abcdefg" if fault == "truncated" else b"abcdefgh"
+        )
+    storage = {
+        rank: SimpleNamespace(relative_path=f"__{rank}_0.distcp", offset=0, length=8)
+        for rank in range(8)
     }
+    # Several native records can share a shard.
+    storage[8] = SimpleNamespace(
+        relative_path=first, offset=-1 if fault == "bad-offset" else 2, length=4
+    )
+    monkeypatch.setattr(
+        recipe, "_dcp_storage", lambda _: {} if fault == "no-records" else storage
+    )
     if fault:
-        with pytest.raises(ValueError):
-            smoke._check_empty_shards(tmp_path, files)
+        with pytest.raises(ValueError, match=component):
+            recipe._check_dcp_component(directory)
     else:
-        smoke._check_empty_shards(tmp_path, files)
+        recipe._check_dcp_component(directory)
+
+
+@pytest.mark.parametrize(
+    "component,size,valid",
+    [("scheduler", 0, True), ("scheduler", 1, False), ("model", 0, False)],
+)
+def test_unreferenced_writer_placeholders(
+    tmp_path, monkeypatch, component, size, valid
+):
+    recipe = _load("recipe")
+    directory = tmp_path / component
+    directory.mkdir()
+    (directory / ".metadata").write_bytes(b"fixture")
+    (directory / "__0_0.distcp").write_bytes(b"actual")
+    (directory / "__1_0.distcp").write_bytes(b"x" * size)
+    storage = {0: SimpleNamespace(relative_path="__0_0.distcp", offset=0, length=6)}
+    monkeypatch.setattr(recipe, "_dcp_storage", lambda _: storage)
+    if valid:
+        recipe._check_dcp_component(directory)
+    else:
+        with pytest.raises(ValueError, match="unreferenced DCP shard"):
+            recipe._check_dcp_component(directory)
 
 
 def _args(tmp_path, nodes=1):
@@ -1216,6 +1239,8 @@ def test_rtx_collective_accepts_one_node_and_rejects_two():
         "wrong-device",
         "stale-settings",
         "incomplete-checkpoint",
+        "missing-optim-shard",
+        "truncated-optim-shard",
     ),
 )
 def test_rtx_smoke_report_requires_native_update_and_checkpoint_evidence(
@@ -1297,9 +1322,19 @@ def test_rtx_smoke_report_requires_native_update_and_checkpoint_evidence(
     for component in ("model", "optim", "scheduler", "trainer"):
         directory = job / "checkpoints/iter_000000002" / component
         directory.mkdir(parents=True)
-        (directory / ".metadata").write_text("native metadata")
-        if failure != "incomplete-checkpoint" or component != "trainer":
-            (directory / "__0_0.distcp").write_text("native bytes")
+        shards = 8 if component == "optim" else 1
+        names = [f"__{rank}_0.distcp" for rank in range(shards)]
+        (directory / ".metadata").write_text(json.dumps(names))
+        for name in names:
+            if failure == "incomplete-checkpoint" and component == "trainer":
+                continue
+            if component == "optim" and name == names[-1]:
+                if failure == "missing-optim-shard":
+                    continue
+                if failure == "truncated-optim-shard":
+                    (directory / name).write_bytes(b"n")
+                    continue
+            (directory / name).write_bytes(b"native bytes")
     (job / "config.yaml").write_text(
         json.dumps(
             {
@@ -1328,9 +1363,25 @@ def test_rtx_smoke_report_requires_native_update_and_checkpoint_evidence(
             }
         )
     )
+    # NPA's CLI tests run without the training framework. Supply the DCP reader
+    # interface at the subprocess boundary for this synthetic metadata.
+    package = tmp_path / "torch/distributed/checkpoint"
+    package.mkdir(parents=True)
+    for directory in (package.parent, package.parent.parent):
+        (directory / "__init__.py").touch()
+    (package / "__init__.py").write_text(
+        "import json\nfrom types import SimpleNamespace\n"
+        "class FileSystemReader:\n"
+        "    def __init__(self, path): self.path = path\n"
+        "    def read_metadata(self):\n"
+        "        names = json.loads((self.path / '.metadata').read_text())\n"
+        "        return SimpleNamespace(storage_data={n: SimpleNamespace("
+        "relative_path=n, offset=0, length=12) for n in names})\n"
+    )
     result = subprocess.run(
         [sys.executable, "-B", str(RECIPE / "smoke_report.py"), "--run-dir", str(run)],
         text=True,
+        env=dict(os.environ, PYTHONPATH=str(tmp_path)),
         capture_output=True,
     )
     if failure not in (None, "local-valid"):
@@ -1341,7 +1392,7 @@ def test_rtx_smoke_report_requires_native_update_and_checkpoint_evidence(
     report = json.loads(result.stdout)
     assert report["completed_optimizer_updates"] == 2
     assert [update["step"] for update in report["updates"]] == [1, 2]
-    assert len(report["checkpoint_files"]) == 8
+    assert len(report["checkpoint_files"]) == 15
     if local:
         assert len(report["trainer_ranks"]) == 8
         assert report["train_process_seconds"] == 31.2
@@ -1592,6 +1643,8 @@ def test_phase_plan_preserves_options_through_preflight_and_training(
     tmp_path, monkeypatch, weight
 ):
     recipe = _load("recipe")
+    extent = SimpleNamespace(relative_path="__0_0.distcp", offset=0, length=5)
+    monkeypatch.setattr(recipe, "_dcp_storage", lambda _: {0: extent})
     checkpoint = tmp_path / "iter_000001000"
     for name in ("model", "optim", "scheduler", "trainer"):
         component = checkpoint / name
@@ -1664,14 +1717,17 @@ def test_phase_plan_preserves_options_through_preflight_and_training(
         recipe._local_argv(settings, run)
 
 
-def test_phase_checkpoint_rejects_model_only(tmp_path):
+def test_phase_checkpoint_rejects_model_only(tmp_path, monkeypatch):
+    recipe = _load("recipe")
+    extent = SimpleNamespace(relative_path="__0_0.distcp", offset=0, length=5)
+    monkeypatch.setattr(recipe, "_dcp_storage", lambda _: {0: extent})
     checkpoint = tmp_path / "iter_000001000"
     model = checkpoint / "model"
     model.mkdir(parents=True)
     (model / ".metadata").write_bytes(b"metadata")
     (model / "__0_0.distcp").write_bytes(b"shard")
     with pytest.raises(ValueError, match="optim/.metadata"):
-        _load("recipe")._check_phase_checkpoint(checkpoint)
+        recipe._check_phase_checkpoint(checkpoint)
 
 
 @pytest.mark.parametrize("weight", [1, 2])

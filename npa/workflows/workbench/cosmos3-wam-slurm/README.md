@@ -177,7 +177,7 @@ export WAM_RUN="$WAM_RUN_ROOT/rtx-smoke"
 
 `qualify.py` runs the saved launcher, the native smoke reporter, and a single policy-server reload under one 2,700-second systemd scope. Timeout kills the scope, including descendants with their own process groups. Inspect `qualification/qualification.json` for the final status and `qualification/qualification.log` for the failure boundary. The native policy server loads the model component from update 2. The verifier then hashes the full terminal checkpoint again and binds the matching digest to `qualification/native-training.json`. Retain the original node log, eight rank receipts, resolved config and `qualification/reload/`. The receiver needs the value of `source_training_report_sha256` from this passing receipt through the operator's trusted channel.
 
-Replicated scheduler state can occupy one DCP shard while seven other rank files are empty. The verifier checks the scheduler metadata to confirm that each stored record points to existing bytes. Empty model weights and truncated scheduler records fail verification. The evaluation host receives `run.json`, `native-training.json` and `qualification.json` at the top of its receiving run directory. The source host keeps its two qualification receipts under `qualification/`.
+Replicated scheduler state can occupy one DCP shard while seven other rank files are empty. For each of the four components (model, optimizer, scheduler, and trainer), the RTX verifier checks that every byte range recorded in the native DCP metadata fits in its shard. A missing referenced shard or a truncated range fails verification. Empty scheduler writer files are valid when the metadata assigns them no records. The evaluation host receives `run.json`, `native-training.json` and `qualification.json` at the top of its receiving run directory. The source host keeps its two qualification receipts under `qualification/`.
 
 ### Verify the model copy before timing LIBERO
 
@@ -591,7 +591,7 @@ npa/.venv/bin/python -m pytest npa/tests/e2e/test_cosmos3_wam_slurm_live.py -q
 
 ### Reproduce phase-sampler training
 
-Both arms start from the same **full native update-1,000 training checkpoint**. Set `DCP` to its `iter_000001000` directory. It must contain the DCP metadata and data shards for `model`, `optim`, `scheduler`, and `trainer`. A base model or the model-only copy used for evaluation cannot resume these runs. You need your own authorized checkpoint and the pinned training inputs. The reviewed [phase labels](phase/phase-labels.json) cover 35 drawer and 35 mug-and-pudding training episodes. The sampler verifies the corpus hashes before loading it.
+Both arms start from the same **full native update-1,000 training checkpoint**. Set `DCP` to its `iter_000001000` directory. It must contain the DCP metadata and data shards for `model`, `optim`, `scheduler`, and `trainer`. A base model or the model-only copy used for evaluation cannot resume these runs. Use a checkpoint you produced or obtained from a trusted training run, together with the pinned training inputs. Planning reads the native PyTorch checkpoint metadata. The reviewed [phase labels](phase/phase-labels.json) cover 35 drawer and 35 mug-and-pudding training episodes. The sampler verifies the corpus hashes before loading it.
 
 From the prepared training host, set `WAM_RECIPE`, `WAM_SHARED_ROOT`, and `WAM_RUN_ROOT` as in the single-host instructions. Allow about 177 GB per terminal checkpoint. Use a fresh run directory for each arm so the native trainer's latest-checkpoint pointer cannot select a different starting point.
 
@@ -611,3 +611,5 @@ done
 ```
 
 Both arms run 100 additional optimizer updates. Across all ten tasks, a logical epoch at weight 1 visits each of the 94,250 eligible windows once. Weight 2 repeats the 5,930 windows whose 16 actions lie wholly inside a reviewed phase of the 70 labeled episodes. Both arms use the native episode shuffle. Each run snapshots its sampler and labels and checks their hashes before preflight and training. The checkpoint has no data-loader cursor, so both arms start the same seeded sampling epoch. [Paired evaluation and replay findings](../../../../docs/workbench/evidence/cosmos3-wam-rtx-libero-phase-sampler/README.md)
+
+The public RTX receiver and scorer support the update-2 qualification. Fresh RTX scoring at updates 500, 1,000, and 1,100 requires a separate procedure to produce and verify a receipt for the selected checkpoint. To check the published update-1,100 comparison on CPU, run the [paired report on the bundled episode records](../../../../docs/workbench/evidence/cosmos3-wam-rtx-libero-phase-sampler/README.md#reproduce-the-paired-comparison-on-cpu).

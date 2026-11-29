@@ -108,11 +108,14 @@ def inspect_camera(root, template, episode, key, times):
     ).resolve()
     if not path.is_relative_to(root):
         raise ValueError(f"{key} video resolves outside the dataset")
-    expected = [episode[prefix + "from_timestamp"] + t for t in times]
-    if (
-        not all(math.isfinite(t) for t in expected)
-        or expected[-1] >= episode[prefix + "to_timestamp"] + TOLERANCE
-    ):
+    start = episode[prefix + "from_timestamp"]
+    end = episode[prefix + "to_timestamp"]
+    if not (math.isfinite(start) and math.isfinite(end) and start < end):
+        raise ValueError(f"{key} needs finite, increasing episode video bounds")
+    expected = [start + t for t in times]
+    # A timestamp within matching tolerance of the exclusive end could select
+    # the next episode's first frame in the shared video.
+    if not all(math.isfinite(t) for t in expected) or expected[-1] >= end - TOLERANCE:
         raise ValueError(f"{key} window extends beyond the episode's video interval")
     image, decoded = decode_frames(path, key, expected)
     if image is None or max(nearest_error(t, decoded) for t in expected) > TOLERANCE:

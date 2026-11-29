@@ -29,7 +29,7 @@ jq -r '.task_results[] | .task_id as $task | .episode_results[] |
 
 ## Measured runtime for the first rollout
 
-A clean run from prepared inputs passed the training supervisor on its first attempt. All eight ranks exited successfully after update 2. The native reload verified the full checkpoint. Seed 42 then scored 0/10 on the second host, one initial state per task, with zero simulator or inference errors.
+A clean run from prepared inputs passed the training supervisor on its first attempt. All eight ranks exited successfully after update 2. The native policy server loaded the model weights. The supervisor rehashed the files in all four checkpoint components and matched the digest recorded after training. Seed 42 then scored 0/10 on the second host, one initial state per task, with zero simulator or inference errors.
 
 | Operation | Wall time | Resources |
 | --- | ---: | --- |

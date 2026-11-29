@@ -42,3 +42,38 @@ def test_metadata_symlink_outside_dataset(tmp_path):
     with pytest.raises(ValueError, match="outside the dataset"):
         inspector.inspect(root, 0, 0, tmp_path / "result")
     assert not (tmp_path / "result").exists()
+
+
+@pytest.mark.parametrize(
+    "start,end,valid",
+    [
+        (3.0, 3.85, True),
+        (3.0, 3.8, False),
+        (3.0, 3.8 + inspector.TOLERANCE / 2, False),
+        (3.0, 3.8 - inspector.TOLERANCE / 2, False),
+        (3.0, float("nan"), False),
+        (float("nan"), 3.85, False),
+        (3.0, float("inf"), False),
+        (3.0, 2.0, False),
+        (3.0, 3.0, False),
+    ],
+)
+def test_shared_camera_episode_interval(tmp_path, monkeypatch, start, end, valid):
+    key = inspector.CAMERAS[0]
+    episode = {
+        f"videos/{key}/from_timestamp": start,
+        f"videos/{key}/to_timestamp": end,
+        f"videos/{key}/chunk_index": 0,
+        f"videos/{key}/file_index": 0,
+    }
+    times = [frame / 20 for frame in range(17)]
+    # The last camera PTS is 3.8 s even when that frame belongs to the next episode.
+    pts = [3.0 + t for t in times]
+    monkeypatch.setattr(inspector, "decode_frames", lambda *_: (object(), pts))
+    args = (tmp_path, "shared.mp4", episode, key, times)
+    if valid:
+        _, report = inspector.inspect_camera(*args)
+        assert report["matched_frames"] == 17
+    else:
+        with pytest.raises(ValueError, match="episode"):
+            inspector.inspect_camera(*args)

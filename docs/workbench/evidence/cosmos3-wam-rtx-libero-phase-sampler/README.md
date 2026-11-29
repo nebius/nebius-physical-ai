@@ -26,6 +26,8 @@ Each checkpoint ran at action horizon 16 and seed 42 on native initial states 0 
 
 ## Reproduce the paired comparison on CPU
 
+This command recomputes the comparison from existing episodes. The public RTX receiver and scoring commands cover update 2. Fresh evaluation of either update-1,100 policy requires a separate scoring procedure.
+
 From the repository root, use the standard-library reporter with the six included [native summaries and replay records](episodes/). Each argument group names the control summary, control replay, sampler summary and sampler replay for one task.
 
 ```bash
@@ -36,7 +38,7 @@ for task in 3 6 9; do
   set -- "$@" --pair "$episodes/$task/control/summary.json" "$episodes/$task/control/stages.jsonl" \
     "$episodes/$task/sampler/summary.json" "$episodes/$task/sampler/stages.jsonl"
 done
-python3 "$recipe/paired_replay_report.py" "$@"
+npa/.venv/bin/python "$recipe/paired_replay_report.py" "$@"
 ```
 
 The report joins episodes by task and native initial-state index, checks both initial-state hashes and verifies every replay outcome and step count against its native summary. For every discordant pair, `unmet_terminal_goals` lists each goal that was false at the end of the losing episode. One state can miss multiple goals. The additional drawer and pudding diagnostics in `losing_arm_states` list the control's failed states for gains and the sampler's failed states for regressions. For example, task 6 has five regression states with two-pad contact and no pudding placement. Replay records describe the scored episodes and contribute zero additional trials.

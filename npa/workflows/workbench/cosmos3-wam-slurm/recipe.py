@@ -171,20 +171,59 @@ exec srun --ntasks={settings["nodes"]} --ntasks-per-node=1 \\
 PHASE_FILES = ("phase_sampler.py", "phase-labels.json")
 
 
+def _dcp_storage(directory):
+    from torch.distributed.checkpoint import FileSystemReader
+
+    return FileSystemReader(directory).read_metadata().storage_data
+
+
+def _check_dcp_component(directory):
+    metadata = directory / ".metadata"
+    if not metadata.is_file() or metadata.stat().st_size == 0:
+        raise ValueError(f"checkpoint requires {directory.name}/.metadata")
+    storage = _dcp_storage(directory)
+    if not storage:
+        raise ValueError(f"empty DCP storage map for {directory.name}")
+    sizes = {}
+    for path in directory.glob("*.distcp"):
+        if not path.is_file() or not re.fullmatch(
+            r"__[0-9]+_[0-9]+\.distcp", path.name
+        ):
+            raise ValueError(f"invalid checkpoint shard: {path}")
+        sizes[path.name] = path.stat().st_size
+
+    referenced = set()
+    for extent in storage.values():
+        shard = extent.relative_path
+        size = sizes.get(shard)
+        if (
+            size is None
+            or type(extent.offset) is not int
+            or type(extent.length) is not int
+            or extent.offset < 0
+            or extent.length <= 0
+            or extent.offset + extent.length > size
+        ):
+            raise ValueError(
+                f"invalid or missing DCP extent in {directory.name}/{shard}"
+            )
+        referenced.add(shard)
+    for shard in sizes.keys() - referenced:
+        # Replicated scheduler records can share one writer. Other ranks then
+        # leave empty, unreferenced placeholder files.
+        if directory.name != "scheduler" or sizes[shard] != 0:
+            raise ValueError(f"unreferenced DCP shard: {directory.name}/{shard}")
+
+
+def _check_checkpoint_shards(checkpoint):
+    for component in ("model", "optim", "scheduler", "trainer"):
+        _check_dcp_component(checkpoint / component)
+
+
 def _check_phase_checkpoint(checkpoint):
     if checkpoint.name != "iter_000001000":
         raise ValueError("expected a full update-1,000 checkpoint named iter_000001000")
-    for name in ("model", "optim", "scheduler", "trainer"):
-        component = checkpoint / name
-        metadata = component / ".metadata"
-        if not metadata.is_file() or not metadata.stat().st_size:
-            raise ValueError(f"full update-1,000 checkpoint requires {name}/.metadata")
-        if not any(
-            p.is_file() and p.stat().st_size for p in component.glob("*.distcp")
-        ):
-            raise ValueError(
-                f"full update-1,000 checkpoint requires {name} data shards"
-            )
+    _check_checkpoint_shards(checkpoint)
 
 
 def _phase_hashes(directory):
