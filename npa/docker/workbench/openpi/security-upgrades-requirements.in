@@ -25,7 +25,7 @@ pygments==2.21.0
 requests==2.34.2
 sentencepiece==0.2.2
 setuptools==84.2.1
-soupsieve==2.9.2
+soupsieve==4.0.0
 urllib3==2.8.0
 werkzeug==3.1.9
 wheel==0.48.0
