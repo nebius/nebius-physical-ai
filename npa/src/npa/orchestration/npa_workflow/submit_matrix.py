@@ -1518,6 +1518,28 @@ SUBMIT_LIVE_MATRIX: tuple[SubmitLiveCase, ...] = (
         ),
     ),
     SubmitLiveCase(
+        "groot-n15-recap.yaml",
+        "gpu",
+        secret_envs=("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
+        runtime=True,
+        rotation_skip=True,
+        skip_reason=(
+            "A native N1.5 RECAP value/control/conditioned-candidate run needs an "
+            "explicitly owned RTX PRO 6000 placement plus fresh model/storage "
+            "preflight; add HF_TOKEN as a secret only for a private checkpoint."
+        ),
+        notes=(
+            "Experimental one-GPU RECAP-style round one: offline prepare contract -> "
+            "outcome rewards and return-to-go -> frozen native N1.5 features and "
+            "cross-fitted distributional value -> one advantage per action chunk with "
+            "train-only thresholds -> matched ordinary-BC/control and explicit "
+            "positive/negative text-conditioned candidate -> held-out recorded-action "
+            "comparison, positive-conditioned export, and fresh-process reload -> "
+            "independent readback. It is not a simulator, closed-loop rollout, or "
+            "physical-robot task-success claim."
+        ),
+    ),
+    SubmitLiveCase(
         "mjlab-train-eval.yaml",
         "multi",
         secret_envs=("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),

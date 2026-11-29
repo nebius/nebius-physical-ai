@@ -676,6 +676,35 @@ def test_native_runtime_uses_the_image_owned_python_not_the_path_shim(
     ]
 
 
+def test_native_bootstrap_repairs_interrupted_dpkg_before_apt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Scheduler pod setup can leave dpkg interrupted; apt must not inherit it."""
+
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    class StopAfterApt(Exception):
+        pass
+
+    def fake_run(command: list[str], *, env=None) -> str:
+        calls.append((list(command), dict(env or {})))
+        if command[:2] == ["/usr/bin/python3", "-m"]:
+            raise StopAfterApt
+        return ""
+
+    monkeypatch.setattr(workflow, "_native_python", lambda: "/usr/bin/python3")
+    monkeypatch.setattr(workflow, "_run", fake_run)
+
+    with pytest.raises(StopAfterApt):
+        workflow._bootstrap_native_runtime(SimpleNamespace(workspace=str(tmp_path)))
+
+    commands = [command for command, _env in calls]
+    assert commands[0] == ["dpkg", "--configure", "-a"]
+    assert commands[1] == ["apt-get", "update"]
+    assert commands[2][:2] == ["apt-get", "install"]
+    assert all(env.get("DEBIAN_FRONTEND") == "noninteractive" for _c, env in calls[:3])
+
+
 @pytest.mark.parametrize("version", ["3.9", "3.12", "invalid"])
 def test_native_runtime_rejects_an_incompatible_image_python(
     monkeypatch: pytest.MonkeyPatch, version: str

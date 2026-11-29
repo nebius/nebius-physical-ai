@@ -1,0 +1,496 @@
+apiVersion: npa.workflow/v0.0.1
+kind: Workflow
+
+metadata:
+  name: groot-n15-recap
+  executionMode: runtime
+  description: >-
+    Experimental GR00T N1.5 RECAP-style round one. It reuses the offline
+    workflow's input contracts, prepared inputs, collection-group splits,
+    resumable native trainer, and matched ordinary-BC control. From observed
+    episode success/failure only, it computes per-task step/success/failure
+    rewards and per-step return-to-go, trains a distributional value model on
+    frozen native N1.5 vision-language features plus state with group
+    cross-fitting, labels one advantage per action chunk with train-only
+    per-task thresholds, trains a candidate conditioned on an explicit
+    "Advantage: positive/negative" text marker, compares held-out recorded
+    actions, exports a reloadable positive-conditioned checkpoint, and reads
+    every artifact back. It never performs a simulator or robot rollout.
+
+config:
+  bucket: example-bucket
+  prefix: "groot-n15-recap/{{run.id}}"
+  prepared_prefix: "groot-n15-recap/{{run.id}}"
+  source_overlay: true
+  runtime_image: "nvcr.io/nvidia/cuda@sha256:ad6d59a3bbf3e82c1c849c9ac09cfc2a3e0bbb8655042fd899be6681b3fe2a85"
+  runtime_workspace: /workspace/groot-n15-recap
+  accelerator: RTXPRO6000:1
+  gpu_cpus: "16"
+  gpu_memory: 180Gi
+
+  # Same input contracts as the offline workflow. The shipped public reference
+  # supplies real per-episode outcomes; RECAP reads only those outcomes.
+  input_mode: reference
+  standard_input_config_uri: ""
+  dataset_repository: sii-rhos-ai/vifailback-dataset-lerobot
+  dataset_revision: 619791b94f61667333fe179d471051e0bca0e06f
+  dataset_archive_uri: ""
+  input_provenance_uri: ""
+  action_contract_uri: ""
+  external_code_uri: ""
+  external_code_sha256: ""
+  external_code_package: ""
+  adapter_callable: ""
+  feedback_callable: ""
+  adapter_config_uri: ""
+  # Base N1.5 or a task-finetuned N1.5 checkpoint at an immutable commit. A
+  # private checkpoint needs the operator's HF_TOKEN supplied as a workflow
+  # secret (--secret-env HF_TOKEN); it is never written to argv or receipts.
+  model_repository: nvidia/GR00T-N1.5-3B
+  model_revision: 869830fc749c35f34771aa5209f923ac57e4564e
+  groot_repository: https://github.com/NVIDIA/Isaac-GR00T.git
+  groot_revision: 4af2b622892f7dcb5aae5a3fb70bcb02dc217b96
+  groot_modality_path: ""
+
+  feedback_mode: outcome
+  feedback_uri: ""
+  feedback_temperature: "1.0"
+  grouping: collection
+  split_strategy: adapter
+  train_episode_count: "15"
+  eval_episode_count: "5"
+  action_horizon: "16"
+  data_config: npa.workbench.groot.reference_inputs:SingleWristAlohaConfig
+  embodiment_tag: new_embodiment
+  video_backend: decord
+  derivative_codec: h264
+  codec_workers: "4"
+
+  # RECAP rewards. An operator reward_config_uri (keyed by task-text SHA-256)
+  # replaces these defaults with per-task values; it stays in worker storage.
+  reward_config_uri: ""
+  recap_discount: "1.0"
+  # "episode" uses the full-episode return minus V(s_t); an integer N uses the
+  # recorded N-step discounted rewards plus discounted V(s_t+N) minus V(s_t).
+  recap_lookahead: episode
+  recap_step_reward: "-1.0"
+  recap_success_reward: "0.0"
+  # "auto" uses minus the longest training episode of the task.
+  recap_failure_reward: auto
+  recap_positive_fraction: "0.3"
+  recap_threshold_scope: task
+
+  value_bins: "201"
+  value_hidden_dim: "512"
+  value_epochs: "50"
+  value_batch_size: "256"
+  value_learning_rate: "0.001"
+  value_weight_decay: "0.0001"
+  value_crossfit_folds: "5"
+  value_target_encoding: two-hot
+  value_seed: "0"
+  value_patience: "5"
+  embedding_batch_size: "16"
+
+  complete_train_passes: "1"
+  batch_size: "4"
+  learning_rate: "0.0001"
+  training_seed: "42"
+  checkpoint_interval_steps: "500"
+  train_weighted_baseline: "false"
+  inference_seed: "1701"
+  export_parity_tolerance: "0.001"
+
+  evidence_episode_index: "14"
+  evidence_start_frame: "0"
+  evidence_frame_count: "120"
+  evidence_video_fps: "30"
+  evidence_video_key: video.wrist
+  action_target_keys: action.left_arm,action.right_arm
+
+  root_uri: "s3://{{config.bucket}}/{{config.prefix}}"
+  prepared_root_uri: "s3://{{config.bucket}}/{{config.prepared_prefix}}/prepared"
+  prepared_dataset_uri: "{{config.prepared_root_uri}}/dataset"
+  prepared_input_mode: build-or-reuse
+  feedback_output_uri: "{{config.prepared_root_uri}}/feedback.json"
+  gallery_reference_uri: "{{config.prepared_root_uri}}/recorded-gallery-reference"
+  manifest_uri: "{{config.prepared_root_uri}}/feedback-manifest.json"
+  prepare_receipt_uri: "{{config.prepared_root_uri}}/provenance.json"
+  prepare_commit_uri: "{{config.prepared_root_uri}}/commit.json"
+  returns_uri: "{{config.root_uri}}/value/returns.parquet"
+  value_features_uri: "{{config.root_uri}}/value/value-features.npz"
+  value_features_commit_uri: "{{config.root_uri}}/value/value-features-commit.json"
+  value_model_uri: "{{config.root_uri}}/value/value-model"
+  chunk_labels_uri: "{{config.root_uri}}/value/chunk-labels.parquet"
+  chunk_label_summary_uri: "{{config.root_uri}}/value/chunk-label-summary.json"
+  value_metrics_uri: "{{config.root_uri}}/value/value-metrics.json"
+  value_commit_uri: "{{config.root_uri}}/value/commit.json"
+  checkpoint_root_uri: "{{config.root_uri}}/checkpoints"
+  control_uri: "{{config.root_uri}}/ordinary-bc-control"
+  candidate_uri: "{{config.root_uri}}/candidate"
+  weighted_candidate_uri: "{{config.root_uri}}/weighted-bc-baseline"
+  training_receipt_uri: "{{config.root_uri}}/training/recap-training.json"
+  training_commit_uri: "{{config.root_uri}}/training/commit.json"
+  actions_uri: "{{config.root_uri}}/evidence/heldout-actions.npz"
+  evaluation_uri: "{{config.root_uri}}/evidence/evaluation.json"
+  export_uri: "{{config.root_uri}}/export/positive-conditioned-checkpoint"
+  export_reload_uri: "{{config.root_uri}}/export/reload-proof.json"
+  evidence_commit_uri: "{{config.root_uri}}/evidence/commit.json"
+  verify_receipt_uri: "{{config.root_uri}}/receipts/workflow-readback.json"
+  # Required by the shared offline parser; RECAP stages do not write media.
+  video_uri: "{{config.root_uri}}/evidence/unused-offline-prediction.mp4"
+  html_uri: "{{config.root_uri}}/evidence/unused-offline-proof.html"
+  media_validation_uri: "{{config.root_uri}}/evidence/unused-media-validation.json"
+  gallery_uri: "{{config.root_uri}}/evidence/unused-labelled-gallery"
+
+resources:
+  cpu:
+    cloud: kubernetes
+    cpus: 8
+    memory: 32Gi
+    image: "{{config.runtime_image}}"
+  rtxpro:
+    cloud: kubernetes
+    accelerators: "{{config.accelerator}}"
+    cpus: "{{config.gpu_cpus}}"
+    memory: "{{config.gpu_memory}}"
+    image: "{{config.runtime_image}}"
+
+initial: prepare-recap-inputs
+
+states:
+  prepare-recap-inputs:
+    description: >-
+      Run the unchanged offline prepare contract: stage the immutable input,
+      make the H.264 derivative, freeze train-only normalization, and publish
+      the outcome-labelled manifest and feedback with collection groups.
+    resources: cpu
+    run:
+      argv: &stage_argv
+        - python3
+        - -m
+        - npa.workflows.groot_n15_recap
+        - "{{config.operation}}"
+        - --workspace
+        - "{{config.runtime_workspace}}"
+        - --input-mode
+        - "{{config.input_mode}}"
+        - --standard-input-config-uri
+        - "{{config.standard_input_config_uri}}"
+        - --dataset-repository
+        - "{{config.dataset_repository}}"
+        - --dataset-revision
+        - "{{config.dataset_revision}}"
+        - --dataset-archive-uri
+        - "{{config.dataset_archive_uri}}"
+        - --input-provenance-uri
+        - "{{config.input_provenance_uri}}"
+        - --action-contract-uri
+        - "{{config.action_contract_uri}}"
+        - --external-code-uri
+        - "{{config.external_code_uri}}"
+        - --external-code-sha256
+        - "{{config.external_code_sha256}}"
+        - --external-code-package
+        - "{{config.external_code_package}}"
+        - --adapter-callable
+        - "{{config.adapter_callable}}"
+        - --feedback-callable
+        - "{{config.feedback_callable}}"
+        - --adapter-config-uri
+        - "{{config.adapter_config_uri}}"
+        - --model-repository
+        - "{{config.model_repository}}"
+        - --model-revision
+        - "{{config.model_revision}}"
+        - --groot-repository
+        - "{{config.groot_repository}}"
+        - --groot-revision
+        - "{{config.groot_revision}}"
+        - --data-config
+        - "{{config.data_config}}"
+        - --embodiment-tag
+        - "{{config.embodiment_tag}}"
+        - --action-horizon
+        - "{{config.action_horizon}}"
+        - --video-backend
+        - "{{config.video_backend}}"
+        - --derivative-codec
+        - "{{config.derivative_codec}}"
+        - --prepared-dataset-uri
+        - "{{config.prepared_dataset_uri}}"
+        - --prepared-input-mode
+        - "{{config.prepared_input_mode}}"
+        - --manifest-uri
+        - "{{config.manifest_uri}}"
+        - --prepare-receipt-uri
+        - "{{config.prepare_receipt_uri}}"
+        - --prepare-commit-uri
+        - "{{config.prepare_commit_uri}}"
+        - --feedback-mode
+        - "{{config.feedback_mode}}"
+        - --feedback-uri
+        - "{{config.feedback_uri}}"
+        - --feedback-output-uri
+        - "{{config.feedback_output_uri}}"
+        - --gallery-reference-uri
+        - "{{config.gallery_reference_uri}}"
+        - --feedback-temperature
+        - "{{config.feedback_temperature}}"
+        - --grouping
+        - "{{config.grouping}}"
+        - --split-strategy
+        - "{{config.split_strategy}}"
+        - --train-episode-count
+        - "{{config.train_episode_count}}"
+        - --eval-episode-count
+        - "{{config.eval_episode_count}}"
+        - --codec-workers
+        - "{{config.codec_workers}}"
+        - --groot-modality-path
+        - "{{config.groot_modality_path}}"
+        - --reward-config-uri
+        - "{{config.reward_config_uri}}"
+        - --recap-discount
+        - "{{config.recap_discount}}"
+        - --recap-lookahead
+        - "{{config.recap_lookahead}}"
+        - --recap-step-reward
+        - "{{config.recap_step_reward}}"
+        - --recap-success-reward
+        - "{{config.recap_success_reward}}"
+        - --recap-failure-reward
+        - "{{config.recap_failure_reward}}"
+        - --recap-positive-fraction
+        - "{{config.recap_positive_fraction}}"
+        - --recap-threshold-scope
+        - "{{config.recap_threshold_scope}}"
+        - --value-bins
+        - "{{config.value_bins}}"
+        - --value-hidden-dim
+        - "{{config.value_hidden_dim}}"
+        - --value-epochs
+        - "{{config.value_epochs}}"
+        - --value-batch-size
+        - "{{config.value_batch_size}}"
+        - --value-learning-rate
+        - "{{config.value_learning_rate}}"
+        - --value-weight-decay
+        - "{{config.value_weight_decay}}"
+        - --value-crossfit-folds
+        - "{{config.value_crossfit_folds}}"
+        - --value-target-encoding
+        - "{{config.value_target_encoding}}"
+        - --value-seed
+        - "{{config.value_seed}}"
+        - --value-patience
+        - "{{config.value_patience}}"
+        - --embedding-batch-size
+        - "{{config.embedding_batch_size}}"
+        - --complete-train-passes
+        - "{{config.complete_train_passes}}"
+        - --batch-size
+        - "{{config.batch_size}}"
+        - --learning-rate
+        - "{{config.learning_rate}}"
+        - --training-seed
+        - "{{config.training_seed}}"
+        - --checkpoint-interval-steps
+        - "{{config.checkpoint_interval_steps}}"
+        - --train-weighted-baseline
+        - "{{config.train_weighted_baseline}}"
+        - --checkpoint-root-uri
+        - "{{config.checkpoint_root_uri}}"
+        - --candidate-uri
+        - "{{config.candidate_uri}}"
+        - --control-uri
+        - "{{config.control_uri}}"
+        - --weighted-candidate-uri
+        - "{{config.weighted_candidate_uri}}"
+        - --training-receipt-uri
+        - "{{config.training_receipt_uri}}"
+        - --training-commit-uri
+        - "{{config.training_commit_uri}}"
+        - --inference-seed
+        - "{{config.inference_seed}}"
+        - --export-parity-tolerance
+        - "{{config.export_parity_tolerance}}"
+        - --evidence-episode-index
+        - "{{config.evidence_episode_index}}"
+        - --evidence-start-frame
+        - "{{config.evidence_start_frame}}"
+        - --evidence-frame-count
+        - "{{config.evidence_frame_count}}"
+        - --evidence-video-fps
+        - "{{config.evidence_video_fps}}"
+        - --evidence-video-key
+        - "{{config.evidence_video_key}}"
+        - --action-target-keys
+        - "{{config.action_target_keys}}"
+        - --returns-uri
+        - "{{config.returns_uri}}"
+        - --value-features-uri
+        - "{{config.value_features_uri}}"
+        - --value-features-commit-uri
+        - "{{config.value_features_commit_uri}}"
+        - --value-model-uri
+        - "{{config.value_model_uri}}"
+        - --chunk-labels-uri
+        - "{{config.chunk_labels_uri}}"
+        - --chunk-label-summary-uri
+        - "{{config.chunk_label_summary_uri}}"
+        - --value-metrics-uri
+        - "{{config.value_metrics_uri}}"
+        - --value-commit-uri
+        - "{{config.value_commit_uri}}"
+        - --actions-uri
+        - "{{config.actions_uri}}"
+        - --video-uri
+        - "{{config.video_uri}}"
+        - --html-uri
+        - "{{config.html_uri}}"
+        - --evaluation-uri
+        - "{{config.evaluation_uri}}"
+        - --media-validation-uri
+        - "{{config.media_validation_uri}}"
+        - --gallery-uri
+        - "{{config.gallery_uri}}"
+        - --export-uri
+        - "{{config.export_uri}}"
+        - --export-reload-uri
+        - "{{config.export_reload_uri}}"
+        - --evidence-commit-uri
+        - "{{config.evidence_commit_uri}}"
+        - --verify-receipt-uri
+        - "{{config.verify_receipt_uri}}"
+    params:
+      operation: prepare
+    outputs:
+      - uri: "{{config.prepared_dataset_uri}}"
+        schema: lerobot.dataset.v2.h264-derivative
+        kind: directory
+      - uri: "{{config.feedback_output_uri}}"
+        schema: npa.groot.n15.feedback-input.v1
+      - uri: "{{config.manifest_uri}}"
+        schema: npa.groot.n15.feedback-manifest.v1
+      - uri: "{{config.prepare_receipt_uri}}"
+        schema: npa.groot.n15.custom-prepare.v1
+      - uri: "{{config.prepare_commit_uri}}"
+        schema: npa.groot.n15.commit.v1
+    next: recap-value
+
+  recap-value:
+    description: >-
+      Compute rewards and return-to-go from observed outcomes, extract frozen
+      native N1.5 features with the unmarked prompt, train the cross-fitted
+      distributional value model, and label one advantage per action chunk.
+    resources: rtxpro
+    needs: [prepare-recap-inputs]
+    params:
+      operation: value
+    run:
+      argv: *stage_argv
+    inputs:
+      - uri: "{{config.prepared_dataset_uri}}"
+        schema: lerobot.dataset.v2.h264-derivative
+      - uri: "{{config.manifest_uri}}"
+        schema: npa.groot.n15.feedback-manifest.v1
+    outputs:
+      - uri: "{{config.returns_uri}}"
+        schema: npa.groot.recap.returns.v1
+      - uri: "{{config.value_features_uri}}"
+        schema: npa.groot.recap.value-features.v1
+      - uri: "{{config.value_features_commit_uri}}"
+        schema: npa.groot.recap.commit.v1
+      - uri: "{{config.value_model_uri}}"
+        schema: npa.groot.recap.value-model.v1
+        kind: directory
+      - uri: "{{config.chunk_labels_uri}}"
+        schema: npa.groot.recap.chunk-labels.v1
+      - uri: "{{config.chunk_label_summary_uri}}"
+        schema: npa.groot.recap.chunk-label-summary.v1
+      - uri: "{{config.value_metrics_uri}}"
+        schema: npa.groot.recap.value-metrics.v1
+      - uri: "{{config.value_commit_uri}}"
+        schema: npa.groot.recap.commit.v1
+    next: train-recap-policies
+
+  train-recap-policies:
+    description: >-
+      Train the matched ordinary-BC control and the advantage-conditioned
+      candidate from the same N1.5 checkpoint with identical schedules, then
+      write the candidate's conditioning sidecar and reload both.
+    resources: rtxpro
+    needs: [recap-value]
+    params:
+      operation: train
+    run:
+      argv: *stage_argv
+    inputs:
+      - uri: "{{config.chunk_labels_uri}}"
+        schema: npa.groot.recap.chunk-labels.v1
+      - uri: "{{config.value_commit_uri}}"
+        schema: npa.groot.recap.commit.v1
+    outputs:
+      - uri: "{{config.candidate_uri}}"
+        schema: npa.groot.n15.recap-conditioned-candidate.v1
+        kind: directory
+      - uri: "{{config.control_uri}}"
+        schema: npa.groot.n15.native-ordinary-bc-control.v1
+        kind: directory
+      - uri: "{{config.training_receipt_uri}}"
+        schema: npa.groot.recap.training.v1
+      - uri: "{{config.training_commit_uri}}"
+        schema: npa.groot.recap.commit.v1
+    next: evaluate-and-export
+
+  evaluate-and-export:
+    description: >-
+      Re-verify the base checkpoint, call native get_action for the foundation,
+      control, and positive/negative-conditioned candidate on every held-out
+      recorded observation, export the positive-conditioned checkpoint, and
+      reload it in a fresh process.
+    resources: rtxpro
+    needs: [train-recap-policies]
+    params:
+      operation: evaluate
+    run:
+      argv: *stage_argv
+    inputs:
+      - uri: "{{config.candidate_uri}}"
+        schema: npa.groot.n15.recap-conditioned-candidate.v1
+      - uri: "{{config.control_uri}}"
+        schema: npa.groot.n15.native-ordinary-bc-control.v1
+      - uri: "{{config.training_commit_uri}}"
+        schema: npa.groot.recap.commit.v1
+    outputs:
+      - uri: "{{config.actions_uri}}"
+        schema: application/x-npz
+      - uri: "{{config.evaluation_uri}}"
+        schema: npa.groot.recap.offline-action-comparison.v1
+      - uri: "{{config.export_uri}}"
+        schema: npa.groot.recap.export.v2
+        kind: directory
+      - uri: "{{config.export_reload_uri}}"
+        schema: npa.groot.recap.export-reload.v1
+      - uri: "{{config.evidence_commit_uri}}"
+        schema: npa.groot.recap.commit.v1
+    next: verify-durable-readback
+
+  verify-durable-readback:
+    description: >-
+      Independently read every committed RECAP artifact back from durable
+      storage and check the identity chain from labels to export.
+    resources: cpu
+    needs: [evaluate-and-export]
+    params:
+      operation: verify
+    run:
+      argv: *stage_argv
+    inputs:
+      - uri: "{{config.evidence_commit_uri}}"
+        schema: npa.groot.recap.commit.v1
+    outputs:
+      - uri: "{{config.verify_receipt_uri}}"
+        schema: npa.groot.recap.workflow-readback.v1
+    terminal: true

@@ -1,0 +1,59 @@
+{
+  "schema_version": "workflow-readiness/v1",
+  "workflow_sha256": "1a84669d97f2337273c5bec59fece7c59c1dd7f160b40968199cb201b2360fe6",
+  "planning": {
+    "validation": {
+      "status": "verified",
+      "reason": "The specification validates and production-renders five serial runtime tasks (CPU prepare, three single-GPU RECAP stages, CPU readback) with the digest-pinned CUDA image and no materialized credentials.",
+      "evidence": [
+        "npa workbench workflow validate-spec workflows/testing/groot-n15-recap.yaml --json",
+        "npa workbench workflow plan-spec workflows/testing/groot-n15-recap.yaml --run-id groot-n15-recap-plan --var bucket=example-bucket --check-render --json",
+        "npa/tests/workflows/test_groot_n15_recap.py::test_checked_in_spec_dispatches_every_recap_stage_through_the_parser"
+      ]
+    },
+    "task_fidelity": {
+      "status": "verified",
+      "reason": "Hermetic tests bind outcome-only rewards and discounted return-to-go, train-only value support and thresholds, collection-group cross-fitting, one advantage per action chunk with N-step and full-episode estimators, explicit positive/negative text conditioning injected before the native transform, matched ordinary-BC control identity, sidecar-bound export and receipt-bound inference data config and embodiment, private-checkpoint token isolation, and stage readback. They do not establish CUDA execution, value quality on real data, or policy improvement.",
+      "evidence": [
+        "npa/tests/workflows/test_groot_n15_recap.py",
+        "npa/tests/workbench/test_groot_recap_labels.py",
+        "npa/tests/workbench/test_groot_recap_value.py",
+        "npa/tests/workbench/test_groot_recap_conditioning.py",
+        "npa/tests/workbench/test_groot_recap_infer.py",
+        "npa/tests/workbench/test_groot_model_source.py"
+      ]
+    }
+  },
+  "prerequisites": {
+    "output_storage": {
+      "status": "unverified",
+      "reason": "The checked-in bucket is a placeholder. A run needs a writable task-owned bucket and a unique run prefix before submission.",
+      "evidence": []
+    },
+    "worker_input": {
+      "status": "verified",
+      "reason": "The default reuses the offline workflow's shipped public reference profile, which emits observed per-episode outcomes and collection groups. Standard and custom inputs use the same prepare contracts and must supply an observed success or failure for every episode.",
+      "evidence": [
+        "workflows/testing/groot-n15-recap.yaml",
+        "docs/workbench/cookbooks/groot-n15-recap-advantage-conditioning.md"
+      ]
+    },
+    "credentials": {
+      "status": "unverified",
+      "reason": "Every execution must freshly check project storage access and runtime access to the exact model revision. A private checkpoint additionally needs the operator's HF_TOKEN as a workflow secret. No credential or infrastructure identity is stored here.",
+      "evidence": []
+    },
+    "source_image": {
+      "status": "unverified",
+      "reason": "The committed CUDA image digest and runtime-only source/model pins are render-valid; each execution must stage its source revision and verify image pullability plus SM120 compatibility on its selected worker.",
+      "evidence": [
+        "workflows/testing/groot-n15-recap.yaml"
+      ]
+    },
+    "target_runtime": {
+      "status": "unverified",
+      "reason": "No static record can qualify a future GPU placement. A submitted run must independently prove one visible RTX PRO 6000 (sm_120), native feature extraction, finite value training, conditioned and control optimizer updates, held-out positive/negative inference, fresh-process export reload, and durable readback.",
+      "evidence": []
+    }
+  }
+}
