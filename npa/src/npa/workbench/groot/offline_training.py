@@ -51,6 +51,8 @@ class FeedbackDataset:
         self.native = native
         self.horizon = manifest.action_horizon
         self.contract = _recap_contract(manifest)
+        if self.contract is not None:
+            _require_no_language_dropout(native.transforms)
         episodes = {episode.episode_index: episode for episode in manifest.episodes}
         expected = {
             (e.episode_index, frame)
@@ -105,6 +107,16 @@ class FeedbackDataset:
             None.
         """
         self.native.set_epoch(epoch)
+
+
+def _require_no_language_dropout(transform):
+    """Reject native prompt dropout before a conditioned dataset is consumed."""
+    if getattr(transform, "language_dropout_prob", 0.0) != 0.0:
+        raise ValueError("RECAP conditioning requires zero language dropout")
+    children = getattr(transform, "transforms", None)
+    if isinstance(children, (list, tuple)):
+        for child in children:
+            _require_no_language_dropout(child)
 
 
 def _recap_contract(manifest):

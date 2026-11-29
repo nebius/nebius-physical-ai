@@ -1297,6 +1297,17 @@ def _observation_npz(raw: Mapping[str, Any], path: Path) -> None:
     np.savez(path, **payload)
 
 
+def _export_reload_environment(stage: Path) -> dict[str, str]:
+    """Make the verified run-local adapter importable in a fresh process."""
+    environment = dict(os.environ)
+    installed = stage / "external-code" / "site"
+    if installed.is_dir():
+        paths = [str(installed.resolve())]
+        paths.extend(filter(None, environment.get("PYTHONPATH", "").split(os.pathsep)))
+        environment["PYTHONPATH"] = os.pathsep.join(paths)
+    return environment
+
+
 def _export_reload_proof(
     args: argparse.Namespace,
     *,
@@ -1345,7 +1356,7 @@ def _export_reload_proof(
                 check=True,
                 text=True,
                 capture_output=True,
-                env=dict(os.environ),
+                env=_export_reload_environment(stage),
             )
         except subprocess.CalledProcessError as exc:
             detail = (exc.stderr or "")[-4000:]

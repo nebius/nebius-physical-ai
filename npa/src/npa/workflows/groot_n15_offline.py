@@ -183,14 +183,14 @@ class S3Store:
             response = self.client.list_objects_v2(**request)
             for item in response.get("Contents") or []:
                 key = str(item["Key"])
-                relative = key[len(prefix) :]
-                if not relative or relative.endswith("/"):
-                    continue
-                if ".." in Path(relative).parts or "\\" in relative:
+                if not key.startswith(prefix):
                     raise WorkflowArtifactError(
                         "remote prefix contains an unsafe object key"
                     )
-                local = destination / relative
+                relative = key[len(prefix) :]
+                if not relative or relative.endswith("/"):
+                    continue
+                local = _safe_directory_destination(destination, relative)
                 local.parent.mkdir(parents=True, exist_ok=True)
                 self.client.download_file(target.bucket, key, str(local))
                 output.append(local)
@@ -204,6 +204,16 @@ class S3Store:
         if not output:
             raise WorkflowArtifactError(f"remote prefix has no files: {uri}")
         return output
+
+
+def _safe_directory_destination(destination: Path, relative: str) -> Path:
+    """Keep canonical object keys and existing symlinks inside the target tree."""
+    if "\\" in relative or any(part in {"", ".", ".."} for part in relative.split("/")):
+        raise WorkflowArtifactError("remote prefix contains an unsafe object key")
+    local = destination / relative
+    if local.is_symlink() or not local.resolve().is_relative_to(destination.resolve()):
+        raise WorkflowArtifactError("remote prefix contains an unsafe object key")
+    return local
 
 
 def canonical_json(value: Mapping[str, Any]) -> str:

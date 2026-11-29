@@ -384,10 +384,10 @@ def test_stratified_inner_validation_never_holds_out_the_only_success_group():
     # Without strata the lone success group is sometimes held out; with strata never.
     assert unstratified_hits > 0
     two_groups = np.array(["a", "a", "b", "b"], dtype=object)
-    mask = recap_value._inner_validation_mask(
-        two_groups, _config(), np.array([True, True, False, False])
-    )
-    assert mask.sum() == 2
+    with pytest.raises(ValueError, match="preserve every outcome"):
+        recap_value._inner_validation_mask(
+            two_groups, _config(), np.array([True, True, False, False])
+        )
     with pytest.raises(ValueError, match="align"):
         recap_value._inner_validation_mask(groups, _config(), success[:-1])
 

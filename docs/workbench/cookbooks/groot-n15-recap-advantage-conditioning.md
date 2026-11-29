@@ -87,6 +87,8 @@ setting in the spec.
 - **Held-out validation.** Early stopping uses collection groups held out from
   the training split. It never holds out the last group with a given outcome,
   so a single successful episode always remains in the fitted rows.
+  If no group can be held out while preserving every outcome, fitting stops
+  and asks for more collection groups instead of silently dropping an outcome.
   Training-split values are predicted out of fold
   (`value_crossfit_folds`, default 5); held-out episodes are scored by a model
   trained on the whole training split. Set `value_crossfit_folds: "1"` to
@@ -191,11 +193,21 @@ task-finetuned N1.5 checkpoint. The revision must be a 40-character commit.
 Only `config.json`, safetensors weights and indexes, and `experiment_cfg/` are
 downloaded, and every GPU stage re-checks the checkpoint digest.
 
-For a private checkpoint, add `--secret-env HF_TOKEN` when submitting. The
-token is removed from the environment before the runtime bootstrap, passed
-only to the stage process that downloads the checkpoint, and never written to
-argv, receipts, or errors; access failures report a model-identity digest
-instead of the repository name.
+For a private checkpoint, add `--secret-env HF_TOKEN` when submitting. Bootstrap
+subprocesses do not inherit the token; the checkpoint-download stage receives it.
+The workflow does not write it to argv or receipts, and download errors report
+a model-identity digest instead of the repository name.
+
+This controls environment inheritance, not isolation from other processes running
+as the same user. Runtime installers, build dependencies, and declared custom
+adapters execute trusted code with that user's privileges. Removing an environment
+variable does not erase its original bytes from a process's operating-system
+environment. Use only trusted bootstrap dependencies and adapter code.
+
+RECAP also rejects native transforms configured with nonzero language dropout:
+the explicit advantage marker must be present in every conditioned training prompt.
+Verified custom adapter packages are added to the fresh export-reload process's
+Python import path, just as they are in the evaluation process.
 
 ## Launch and resume
 
@@ -222,6 +234,36 @@ Each stage reuses only identity-matched work:
   completed arm is read back instead of retrained;
 - any identity mismatch, including changed reward or value settings, stops the
   stage; use a new run prefix instead of overwriting.
+
+## Resource estimates and measured reference costs
+
+Start with one RTX PRO 6000 with 96 GiB VRAM per GPU stage, 16 vCPUs and
+180 GiB host memory. CPU prepare/readback stages use 8 vCPUs and 32 GiB host
+memory. These estimates describe a 20-episode public reference: 4,947 training
+frames, 2,084 held-out frames, horizon 16, batch 4, and 1,237 steps per arm.
+The optional weighted baseline adds one arm's training and checkpoint storage.
+
+| Stage | Planning estimate, including fresh setup | Historical scheduler wall | Historical peak GPU allocation |
+| --- | --- | --- | --- |
+| Prepare inputs (CPU) | 10–30 min | 6.3 min | Not applicable |
+| Value features and fitting | 26–90 min | 47.4 min | 9.44 GB |
+| Matched control and candidate training | 40–140 min | 58.7 min | 24.7 GB |
+| Held-out evaluation, export, reload | 45–150 min | 148.6 min | 24.3 GB |
+| Durable readback (CPU) | 10–40 min | 19.0 min | Not applicable |
+
+Estimates are planning ranges, not deadlines. Historical measurements came from
+the native reference run at source commit `cda92c89`; they do not claim another
+GPU run of later validation-only changes. Scheduler wall includes pod setup and
+runtime builds. Stage-body compute was 381 seconds for value, 2,341 seconds for
+training, and 7,775 seconds for evaluation/export. Evaluation exceeded its
+25–90 minute compute estimate; budget from the measurement rather than assuming
+the estimate is an upper bound.
+
+The retained reference artifacts occupied about 152 GB in 205 objects:
+96.8 GB of trainer checkpoints, 23.7 GB per trained arm, 7.6 GB of exported
+weights, and smaller feature, prepared-data and evaluation artifacts. Retained
+optimizer state is a substantial part of that storage. Resource measurements
+and recorded-action comparisons are not evidence of improved robot success.
 
 ## Differences from RECAP and RLinf
 

@@ -622,3 +622,13 @@ def test_conditioned_checkpoint_digest_binds_weights_and_sidecar(tmp_path):
     assert first != checkpoint_digest(tmp_path)
     (tmp_path / SIDECAR_RELATIVE_PATH).write_text("{}")
     assert conditioned_checkpoint_digest(tmp_path) != first
+
+
+@pytest.mark.parametrize("dropout", [0.1, 1.0, float("nan")])
+def test_recap_dataset_refuses_configured_language_dropout(dropout):
+    native = RecordingNative()
+    native.transforms = SimpleNamespace(
+        transforms=[SimpleNamespace(language_dropout_prob=dropout)]
+    )
+    with pytest.raises(ValueError, match="language dropout"):
+        FeedbackDataset(native, _recap_manifest())

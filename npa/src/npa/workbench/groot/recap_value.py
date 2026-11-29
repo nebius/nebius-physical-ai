@@ -360,7 +360,10 @@ def _inner_validation_mask(groups, config, strata=None):
                 for stratum in members[group]:
                     remaining[stratum] -= 1
         if not held_out:
-            held_out = {unique[order[0]]}
+            raise ValueError(
+                "value validation cannot preserve every outcome in the fitted "
+                "groups; supply more collection groups"
+            )
     return np.array([group in held_out for group in groups.tolist()])
 
 
