@@ -10,8 +10,13 @@ import pytest
 
 from npa.workbench.groot.offline_feedback import (
     OfflineManifest,
+    build_recap_manifest,
     dataset_digest,
     prepare_feedback,
+)
+from npa.workbench.groot.recap_conditioning import (
+    ConditioningContract,
+    contract_sha256,
 )
 
 
@@ -421,3 +426,175 @@ def test_native_input_paths_cannot_escape_hashed_directories(
     info_path.write_text(json.dumps(info))
     with pytest.raises(ValueError, match="hashed"):
         _prepare(feedback_inputs)
+
+
+RECAP_BINDINGS = {
+    "labels_sha256": "1" * 64,
+    "value_model_sha256": "2" * 64,
+    "reward_config_sha256": "3" * 64,
+}
+RECAP_LABELS = {
+    0: ["positive", "positive", "negative"],
+    1: ["negative", "negative", "positive"],
+    2: ["positive", "negative", "negative"],
+    3: ["negative", "negative", "negative"],
+}
+
+
+def _build_recap(feedback_inputs, labels=None, bindings=None, name="recap.json"):
+    directory = feedback_inputs[2]
+    if not (directory / "weights.json").exists():
+        _prepare(feedback_inputs)
+    destination = directory / name
+    digest = build_recap_manifest(
+        directory / "weights.json",
+        RECAP_LABELS if labels is None else labels,
+        ConditioningContract(),
+        RECAP_BINDINGS if bindings is None else bindings,
+        destination,
+    )
+    return digest, destination
+
+
+def test_non_recap_manifest_serialization_omits_conditioning(feedback_inputs):
+    manifest = _prepare(feedback_inputs)
+    text = (feedback_inputs[2] / "weights.json").read_text()
+    assert "conditioning" not in text
+    assert text == manifest.model_dump_json(indent=2) + "\n"
+    assert list(json.loads(text)) == [
+        "schema_version",
+        "dataset_sha256",
+        "feedback_sha256",
+        "mode",
+        "action_horizon",
+        "temperature",
+        "episodes",
+    ]
+    assert manifest.schema_version == "npa.groot-offline/v1"
+
+
+def test_recap_manifest_copies_identity_and_uses_unit_weights(feedback_inputs):
+    digest, destination = _build_recap(feedback_inputs)
+    prepared = OfflineManifest.model_validate_json(
+        (feedback_inputs[2] / "weights.json").read_text()
+    )
+    recap = OfflineManifest.model_validate_json(destination.read_text())
+    assert digest == hashlib.sha256(destination.read_bytes()).hexdigest()
+    assert recap.schema_version == "npa.groot-offline/v3"
+    assert recap.mode == "recap"
+    assert recap.dataset_sha256 == prepared.dataset_sha256
+    assert recap.feedback_sha256 == prepared.feedback_sha256
+    assert recap.action_horizon == prepared.action_horizon
+    assert [e.split for e in recap.episodes] == [e.split for e in prepared.episodes]
+    assert all(e.weights == [1.0] * e.length for e in recap.episodes)
+    assert {e.episode_index: e.conditioning for e in recap.episodes} == RECAP_LABELS
+    contract = ConditioningContract()
+    assert recap.conditioning == {
+        "contract": contract.model_dump(mode="json"),
+        "contract_sha256": contract_sha256(contract),
+        **RECAP_BINDINGS,
+    }
+
+
+@pytest.mark.parametrize(
+    ("labels", "message"),
+    [
+        ({k: v for k, v in RECAP_LABELS.items() if k != 3}, "every prepared episode"),
+        ({**RECAP_LABELS, 9: ["positive"]}, "every prepared episode"),
+        ({**RECAP_LABELS, 2: ["positive", "negative"]}, "episode length"),
+        ({**RECAP_LABELS, 0: ["positive", "neutral", "negative"]}, "positive"),
+        ({**RECAP_LABELS, 0: ["positive"] * 3, 1: ["positive"] * 3}, "negative"),
+    ],
+)
+def test_recap_manifest_rejects_mismatched_labels(feedback_inputs, labels, message):
+    with pytest.raises(ValueError, match=message):
+        _build_recap(feedback_inputs, labels=labels)
+    assert not (feedback_inputs[2] / "recap.json").exists()
+
+
+def test_recap_manifest_requires_exact_bindings_and_new_destination(feedback_inputs):
+    with pytest.raises(ValueError, match="bindings must be exactly"):
+        _build_recap(
+            feedback_inputs, bindings={"labels_sha256": "1" * 64}, name="a.json"
+        )
+    with pytest.raises(ValueError, match="SHA-256"):
+        _build_recap(
+            feedback_inputs,
+            bindings={**RECAP_BINDINGS, "labels_sha256": "not-a-digest"},
+            name="b.json",
+        )
+    (feedback_inputs[2] / "c.json").write_text("existing")
+    with pytest.raises(FileExistsError):
+        _build_recap(feedback_inputs, name="c.json")
+
+
+def _recap_payload(feedback_inputs):
+    _, destination = _build_recap(feedback_inputs)
+    return json.loads(destination.read_text())
+
+
+def test_recap_manifest_round_trips(feedback_inputs):
+    payload = _recap_payload(feedback_inputs)
+    assert OfflineManifest.model_validate(payload).mode == "recap"
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda p: p.pop("conditioning"), "conditioning binding"),
+        (lambda p: p.update(schema_version="npa.groot-offline/v2"), "v3"),
+        (lambda p: p["episodes"][2].pop("conditioning"), "every episode"),
+        (lambda p: p["episodes"][0].update(weights=[1.0, 2.0, 1.0]), "exactly 1.0"),
+        (
+            lambda p: p["episodes"][0].update(conditioning=["positive"] * 2),
+            "episode length",
+        ),
+        (
+            lambda p: [
+                episode.update(conditioning=["positive"] * 3)
+                for episode in p["episodes"][:2]
+            ],
+            "positive and negative",
+        ),
+        (lambda p: p["conditioning"].update(contract_sha256="0" * 64), "hash"),
+        (lambda p: p["conditioning"].pop("value_model_sha256"), "missing or unknown"),
+        (
+            lambda p: p["conditioning"]["contract"].update(language_dropout_prob=0.5),
+            "language_dropout_prob",
+        ),
+    ],
+)
+def test_recap_manifest_validation_failures(feedback_inputs, mutate, message):
+    payload = _recap_payload(feedback_inputs)
+    payload["episodes"][0]["conditioning"] = ["positive", "negative", "negative"]
+    mutate(payload)
+    with pytest.raises(ValueError, match=message):
+        OfflineManifest.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda p: p.update(conditioning={"contract": {}}),
+        lambda p: p["episodes"][0].update(conditioning=["positive"] * 3),
+        lambda p: p.update(schema_version="npa.groot-offline/v3"),
+    ],
+)
+def test_non_recap_manifests_reject_conditioning(feedback_inputs, mutate):
+    _prepare(feedback_inputs)
+    payload = json.loads((feedback_inputs[2] / "weights.json").read_text())
+    mutate(payload)
+    with pytest.raises(ValueError, match="recap"):
+        OfflineManifest.model_validate(payload)
+
+
+def test_recap_source_manifest_cannot_be_reconditioned(feedback_inputs):
+    _, destination = _build_recap(feedback_inputs)
+    with pytest.raises(ValueError, match="non-recap"):
+        build_recap_manifest(
+            destination,
+            RECAP_LABELS,
+            ConditioningContract(),
+            RECAP_BINDINGS,
+            feedback_inputs[2] / "again.json",
+        )

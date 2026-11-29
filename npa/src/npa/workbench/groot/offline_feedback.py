@@ -6,9 +6,28 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Mapping, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    model_serializer,
+    model_validator,
+)
+
+from npa.workbench.groot.recap_conditioning import (
+    ConditioningContract,
+    contract_sha256,
+)
+
+RECAP_SCHEMA_VERSION = "npa.groot-offline/v3"
+RECAP_MANIFEST_BINDING_KEYS = (
+    "labels_sha256",
+    "value_model_sha256",
+    "reward_config_sha256",
+)
 
 
 class EpisodeFeedback(BaseModel):
@@ -99,10 +118,11 @@ class PreparedEpisode(BaseModel):
         split: Training or evaluation membership.
         length: Number of recorded frames.
         weights: One nonnegative feedback weight per frame.
+        conditioning: RECAP advantage indicator per frame; only for recap manifests.
     Returns:
         None.
     Raises:
-        ValueError: Weights do not match the episode length.
+        ValueError: Weights or indicators do not match the episode length.
     """
 
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
@@ -114,6 +134,7 @@ class PreparedEpisode(BaseModel):
     collection_kind: str = "unknown"
     tags: list[str] = Field(default_factory=list)
     progress_source: str | None = None
+    conditioning: list[Literal["positive", "negative"]] | None = None
 
     @model_validator(mode="after")
     def _check_weights(self):
@@ -121,7 +142,14 @@ class PreparedEpisode(BaseModel):
             raise ValueError("weights must be nonnegative and match episode length")
         if self.split == "eval" and any(value != 1 for value in self.weights):
             raise ValueError("held-out weights must remain one")
+        if self.conditioning is not None and len(self.conditioning) != self.length:
+            raise ValueError("conditioning must match episode length")
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_conditioning(self, handler):
+        # Keeps v1/v2 manifests byte-identical to their pre-RECAP serialization.
+        return _drop_absent_conditioning(self, handler(self))
 
 
 class OfflineManifest(BaseModel):
@@ -131,26 +159,30 @@ class OfflineManifest(BaseModel):
         schema_version: Manifest format identity.
         dataset_sha256: Digest of all meta, data, and video file bytes.
         feedback_sha256: Digest of the source feedback file.
-        mode: Outcome-return or progress-gain weighting.
+        mode: Outcome-return, progress-gain, uniform, hybrid weighting, or
+            RECAP advantage conditioning with unit weights.
         action_horizon: Contiguous action chunk length.
         temperature: Positive exponential-weighting temperature.
         episodes: Explicit split membership and frame weights.
+        conditioning: RECAP binding with the contract, its hash, and the label,
+            value-model, and reward-config digests; only for recap manifests.
     Returns:
         None.
     Raises:
-        ValueError: Split membership or training weights are invalid.
+        ValueError: Split membership, training weights, or conditioning are invalid.
     """
 
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
-    schema_version: Literal["npa.groot-offline/v1", "npa.groot-offline/v2"] = (
-        "npa.groot-offline/v1"
-    )
+    schema_version: Literal[
+        "npa.groot-offline/v1", "npa.groot-offline/v2", "npa.groot-offline/v3"
+    ] = "npa.groot-offline/v1"
     dataset_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     feedback_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    mode: Literal["outcome", "progress", "uniform", "hybrid"]
+    mode: Literal["outcome", "progress", "uniform", "hybrid", "recap"]
     action_horizon: int = Field(gt=0)
     temperature: float = Field(gt=0)
     episodes: list[PreparedEpisode]
+    conditioning: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _check_splits(self):
@@ -162,7 +194,69 @@ class OfflineManifest(BaseModel):
         weights = [w for e in self.episodes if e.split == "train" for w in e.weights]
         if not weights or sum(weights) <= 0:
             raise ValueError("training weights must have positive total mass")
+        if self.mode == "recap":
+            _check_recap_manifest(self)
+        else:
+            _check_unconditioned_manifest(self)
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_conditioning(self, handler):
+        # Keeps v1/v2 manifests byte-identical to their pre-RECAP serialization.
+        return _drop_absent_conditioning(self, handler(self))
+
+
+def _drop_absent_conditioning(model, data):
+    if model.conditioning is None and isinstance(data, dict):
+        data.pop("conditioning", None)
+    return data
+
+
+def _check_unconditioned_manifest(manifest):
+    if manifest.schema_version == RECAP_SCHEMA_VERSION:
+        raise ValueError("schema npa.groot-offline/v3 is reserved for recap mode")
+    if manifest.conditioning is not None or any(
+        episode.conditioning is not None for episode in manifest.episodes
+    ):
+        raise ValueError("conditioning is only valid for recap manifests")
+
+
+def _check_recap_manifest(manifest):
+    if manifest.schema_version != RECAP_SCHEMA_VERSION:
+        raise ValueError("recap mode requires schema npa.groot-offline/v3")
+    _check_recap_binding(manifest.conditioning)
+    for episode in manifest.episodes:
+        if episode.conditioning is None:
+            raise ValueError("recap mode requires conditioning for every episode")
+        if any(weight != 1.0 for weight in episode.weights):
+            raise ValueError("recap mode requires every weight to be exactly 1.0")
+    train_labels = {
+        label
+        for episode in manifest.episodes
+        if episode.split == "train"
+        for label in episode.conditioning
+    }
+    if train_labels != {"positive", "negative"}:
+        raise ValueError("recap training frames need positive and negative labels")
+
+
+def _check_recap_binding(conditioning):
+    if conditioning is None:
+        raise ValueError("recap mode requires a conditioning binding")
+    expected = {"contract", "contract_sha256", *RECAP_MANIFEST_BINDING_KEYS}
+    if set(conditioning) != expected:
+        raise ValueError("recap conditioning binding has missing or unknown keys")
+    contract = ConditioningContract.model_validate(conditioning["contract"])
+    if conditioning["contract_sha256"] != contract_sha256(contract):
+        raise ValueError("recap conditioning contract hash mismatch")
+    for key in RECAP_MANIFEST_BINDING_KEYS:
+        value = conditioning[key]
+        if not isinstance(value, str) or not _is_sha256(value):
+            raise ValueError(f"recap conditioning {key} must be a SHA-256 digest")
+
+
+def _is_sha256(value):
+    return len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
 def dataset_digest(dataset_root: Path) -> str:
@@ -445,3 +539,77 @@ def _prepare_episodes(feedback, lengths, horizon, mode, temperature):
         )
         for e in feedback
     ]
+
+
+def build_recap_manifest(
+    prepared_manifest_path: Path,
+    labels_by_episode: Mapping[int, Sequence[str]],
+    contract: ConditioningContract,
+    bindings: Mapping[str, str],
+    destination: Path,
+) -> str:
+    """Derive a RECAP advantage-conditioned manifest from a prepared manifest.
+
+    Dataset and feedback identity, split membership, and action horizon are
+    copied unchanged. Every weight becomes 1.0 because the advantage signal is
+    carried by the per-frame text indicator rather than by loss weighting.
+
+    Args:
+        prepared_manifest_path: Existing non-recap manifest for the same dataset.
+        labels_by_episode: ``"positive"``/``"negative"`` per frame for every
+            train and eval episode; eval labels are diagnostic only.
+        contract: Conditioning contract used for training and inference.
+        bindings: Exactly ``labels_sha256``, ``value_model_sha256``, and
+            ``reward_config_sha256``.
+        destination: New manifest path.
+    Returns:
+        SHA-256 of the written manifest file.
+    Raises:
+        ValueError: Labels or bindings do not match the prepared episodes, or the
+            result violates the recap manifest rules.
+        FileExistsError: Destination already exists.
+    """
+    if destination.exists():
+        raise FileExistsError(destination)
+    prepared = OfflineManifest.model_validate_json(prepared_manifest_path.read_text())
+    if prepared.mode == "recap":
+        raise ValueError("source manifest must be a non-recap prepared manifest")
+    if set(bindings) != set(RECAP_MANIFEST_BINDING_KEYS):
+        raise ValueError(
+            "recap manifest bindings must be exactly: "
+            + ", ".join(RECAP_MANIFEST_BINDING_KEYS)
+        )
+    manifest = OfflineManifest(
+        schema_version=RECAP_SCHEMA_VERSION,
+        dataset_sha256=prepared.dataset_sha256,
+        feedback_sha256=prepared.feedback_sha256,
+        mode="recap",
+        action_horizon=prepared.action_horizon,
+        temperature=prepared.temperature,
+        episodes=_recap_episodes(prepared.episodes, labels_by_episode),
+        conditioning={
+            "contract": contract.model_dump(mode="json"),
+            "contract_sha256": contract_sha256(contract),
+            **{key: bindings[key] for key in RECAP_MANIFEST_BINDING_KEYS},
+        },
+    )
+    with destination.open("x") as stream:
+        stream.write(manifest.model_dump_json(indent=2) + "\n")
+    return file_digest(destination)
+
+
+def _recap_episodes(episodes, labels_by_episode):
+    if set(labels_by_episode) != {episode.episode_index for episode in episodes}:
+        raise ValueError("labels must cover every prepared episode exactly once")
+    recap = []
+    for episode in episodes:
+        labels = [
+            str(label) if isinstance(label, str) else label
+            for label in labels_by_episode[episode.episode_index]
+        ]
+        if len(labels) != episode.length:
+            raise ValueError("labels must match each episode length")
+        data = episode.model_dump()
+        data.update(weights=[1.0] * episode.length, conditioning=labels)
+        recap.append(PreparedEpisode.model_validate(data))
+    return recap

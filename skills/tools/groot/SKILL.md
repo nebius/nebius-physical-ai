@@ -60,7 +60,15 @@ Preserve action units and frames through the explicit action contract, require
 training-only frozen statistics, keep collection groups split-isolated, and never
 fabricate dense progress from episode labels. The workflow compares a matched
 ordinary-BC control with the outcome/progress-weighted candidate; it does not
-train ARM or a critic. Training receipts are not robot-success evidence; compare
+train ARM or a critic. For RECAP-style advantage conditioning, use
+`workflows/testing/groot-n15-recap.yaml` and its
+`docs/workbench/cookbooks/groot-n15-recap-advantage-conditioning.md`: it reuses
+the same input contracts and matched control, reads only observed episode
+outcomes, trains a cross-fitted distributional value model on frozen N1.5
+features, labels one advantage per action chunk with train-only thresholds, and
+conditions the candidate on an explicit `Advantage: positive/negative` text
+marker. Pin `model_revision` to a commit; add `--secret-env HF_TOKEN` only for
+a private checkpoint. Training receipts are not robot-success evidence; compare
 real matched trials and leave deployment to the operator. The opt-in native CUDA
 test is `npa/tests/e2e/test_groot_n15_offline_live.py`; an unconfigured skip is
 not proof.

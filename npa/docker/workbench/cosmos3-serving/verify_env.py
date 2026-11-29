@@ -19,7 +19,7 @@ FORBIDDEN_DISTRIBUTIONS = (
 
 
 def main() -> int:
-    expected = "c896fa6edf4ea6acae2edd497107f25a8b72c86cf1379d2ee05b49afa49b11a6"
+    expected = "34f544af01beaa2f21a8073704e8ae39ca3c1cdd92621455ba9efb741e2e4905"
     if os.environ.get("NPA_COSMOS3_CLOSURE_SHA256") != expected:
         raise SystemExit("FATAL: runtime closure checksum drift")
     lock = Path("/opt/npa-cosmos3-serving/requirements.lock")
