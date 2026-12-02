@@ -259,10 +259,8 @@ def _deploy_args(*extra: str) -> list[str]:
         "serverless",
         "--image",
         "registry.example/npa-cosmos:smoke",
-        "--platform",
-        "gpu-h200-sxm",
-        "--preset",
-        "1gpu-16vcpu-200gb",
+        "--gpu",
+        "h200",
         "--wait",
         *extra,
     ]
