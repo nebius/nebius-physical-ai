@@ -324,6 +324,34 @@ Use VM controller mode only if the Kubernetes cluster cannot host the
 controller pod. It is not the default and should not be required for
 properly-sized clusters.
 
+## Kubernetes pod runtime pins
+
+NPA constrains Kubernetes pod bootstrap to SkyPilot `0.12.2` and Ray `2.9.3`
+for cluster validation, GPU smoke jobs, workflow workers, and managed-jobs
+controllers. Pods also inherit the isolated client's compatibility constraints,
+including Kubernetes client `<36` and the validated FastAPI server pin. This
+keeps a fresh controller from resolving dependencies that cannot launch workers.
+SkyPilot's Kubernetes startup installs packages before uploading
+the client wheel; pinning the operator's virtualenv alone does not constrain
+that early install. A newer SkyPilot package can otherwise apply incompatible
+Ray patches and fail with `Hunk #2 FAILED at 149` in `command_runner.py`.
+
+Generated SkyPilot configurations project the pins from a pod annotation into
+a read-only Downward API volume at `/etc/npa-sky-runtime-pins`. The `ray-node`
+container receives its constraints file through `UV_CONSTRAINT`, available
+before startup. No ConfigMap, init container, additional image, or broader IAM
+permission is required. Existing pod settings and literal constraint paths are
+preserved. Conflicting versions in an existing constraints file fail dependency
+resolution rather than silently upgrading the runtime. A `UV_CONSTRAINT` using
+`valueFrom` must be changed to a literal path so NPA can preserve both files.
+
+The change applies to newly created pods through NPA; raw `sky` invocations do
+not receive NPA's generated configuration automatically. Existing pods and
+controllers are not restarted or deleted. Reconcile their recorded jobs before
+using the owned controller cleanup/recovery path and retry the GPU smoke before
+submitting a workflow. Keep the Kubernetes controller as the default; changing
+to a Nebius VM controller does not repair the Kubernetes bootstrap mismatch.
+
 ## Upgrade
 
 The validated version is SkyPilot `0.12.2` with the `nebius` and `kubernetes`
@@ -360,6 +388,8 @@ update all of them together and re-run the SkyPilot guardrail tests:
    - `orchestration/skypilot/launch_transaction.py` (`jobs launch --name` idempotency)
    - `orchestration/skypilot/workflow_state.py` (S3 mount env vars)
 9. `docs/orchestration/skypilot-setup.md` — this section (validated version).
+10. `npa/src/npa/orchestration/skypilot/pod_runtime.py` — the Kubernetes
+    bootstrap's Ray pin and pod constraints, qualified against the new client.
 
 Controller cleanup uses the originating isolated runtime's user and controller
 identity. It snapshots controller metadata into a temporary owned API, without

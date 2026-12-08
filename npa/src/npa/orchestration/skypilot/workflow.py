@@ -1208,6 +1208,9 @@ def _prepare_workflow_submission(
     global_config = _submission_global_config(
         runtime, controller_backend, infra, documents=docs, extra_env=extra_env
     )
+    from npa.orchestration.skypilot.pod_runtime import pin_task_runtime_constraints
+
+    pin_task_runtime_constraints(docs)
     env, libero_submission = _preflight_prepared_submission(
         runtime,
         docs,
@@ -5479,6 +5482,8 @@ def _execution_preflight(*args, **kwargs):
 
 
 def _controller_config_for_execution(base_config, *, controller_backend, infra):
+    from npa.orchestration.skypilot.pod_runtime import with_kubernetes_runtime_pins
+
     configured = ((base_config.get("jobs") or {}).get("controller") or {}).get(
         "resources"
     ) or {}
@@ -5492,6 +5497,8 @@ def _controller_config_for_execution(base_config, *, controller_backend, infra):
         # operator target. The native preflight pins the selected NPA project
         # region; an explicitly configured different region remains an error.
         config["jobs"]["controller"]["resources"].pop("region", None)
+    if controller_backend == "kubernetes" or infra.startswith(("k8s/", "kubernetes/")):
+        config = with_kubernetes_runtime_pins(config)
     return config
 
 

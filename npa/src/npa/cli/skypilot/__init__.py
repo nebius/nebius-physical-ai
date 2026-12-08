@@ -23,7 +23,10 @@ import typer
 from rich.console import Console
 import yaml  # type: ignore[import-untyped]
 
-from npa.orchestration.skypilot._bin import REQUIRED_SKYPILOT_VERSION
+from npa.orchestration.skypilot._bin import (
+    REQUIRED_SKYPILOT_FASTAPI_VERSION,
+    REQUIRED_SKYPILOT_VERSION,
+)
 from npa.orchestration.skypilot.workflow_state import redact_text
 from npa.lifecycle_intent import OperationIntent, intent_boundary, json_stdout_contract
 
@@ -53,7 +56,7 @@ KUBERNETES_CLIENT_SPEC = (
 # FastAPI 0.142 removed that compatibility path, so the controller exits before
 # becoming ready even though the resolved dependency set passes ``pip check``.
 # Keep the known-safe, exercised server version exact until SkyPilot is upgraded.
-FASTAPI_SERVER_VERSION = "0.141.1"
+FASTAPI_SERVER_VERSION = REQUIRED_SKYPILOT_FASTAPI_VERSION
 FASTAPI_SERVER_SPEC = f"fastapi=={FASTAPI_SERVER_VERSION}"
 DEFAULT_VENV_PATH = (
     Path(os.environ.get("NPA_CONFIG_DIR", "").strip() or (Path.home() / ".npa"))

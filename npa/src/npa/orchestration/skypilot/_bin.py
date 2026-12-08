@@ -25,6 +25,7 @@ CONFIG_PATH = (
     / "config.yaml"
 )
 REQUIRED_SKYPILOT_VERSION = "0.12.2"
+REQUIRED_SKYPILOT_FASTAPI_VERSION = "0.141.1"
 _VERSION_CHECK_CACHE: set[tuple[str, int, int]] = set()
 
 

@@ -1,0 +1,265 @@
+"""Exercise bootstrap constraints across worker and controller configuration."""
+
+from copy import deepcopy
+
+import pytest
+
+from npa.orchestration.skypilot.pod_runtime import (
+    pin_task_runtime_constraints,
+    with_kubernetes_runtime_pins,
+)
+from npa.orchestration.skypilot.workflow import _controller_config_for_execution
+
+
+def _main(pod):
+    return pod["spec"]["containers"][0]
+
+
+def _constraints(pod):
+    return next(
+        item["value"] for item in _main(pod)["env"] if item["name"] == "UV_CONSTRAINT"
+    )
+
+
+def test_constraints_file_is_available_before_bootstrap_without_external_resources():
+    config = with_kubernetes_runtime_pins({})
+    pod = config["kubernetes"]["pod_config"]
+    volume = pod["spec"]["volumes"][0]
+    mount = _main(pod)["volumeMounts"][0]
+    item = volume["downwardAPI"]["items"][0]
+    annotation = item["fieldRef"]["fieldPath"].split("'")[1]
+
+    pins = pod["metadata"]["annotations"][annotation]
+    assert "skypilot==0.12.2\nray==2.9.3\n" in pins
+    assert "fastapi==0.141.1\n" in pins
+    assert "kubernetes>=20.0.0,!=32.0.0,<36\n" in pins
+    assert _constraints(pod) == mount["mountPath"] + "/" + item["path"]
+    assert mount["readOnly"] is True
+    assert mount["name"] == volume["name"]
+    assert set(volume) == {"name", "downwardAPI"}
+    assert "initContainers" not in pod["spec"]
+
+
+def test_existing_pod_settings_sidecars_and_input_survive():
+    pod = {
+        "spec": {
+            "serviceAccountName": "workload",
+            "imagePullSecrets": [{"name": "registry"}],
+            "containers": [
+                {"name": "ray-node", "env": [{"name": "CUSTOM", "value": "keep"}]},
+                {"name": "sidecar", "image": "sidecar"},
+            ],
+            "volumes": [{"name": "data", "emptyDir": {}}],
+        }
+    }
+    config = {
+        "kubernetes": {"pod_config": pod},
+        "jobs": {"controller": {"resources": {"cpus": 8}}},
+    }
+    original = deepcopy(config)
+
+    updated = with_kubernetes_runtime_pins(config)
+    result = updated["kubernetes"]["pod_config"]["spec"]
+
+    assert config == original
+    assert result["serviceAccountName"] == "workload"
+    assert result["imagePullSecrets"] == [{"name": "registry"}]
+    assert result["containers"][1] == pod["spec"]["containers"][1]
+    assert result["containers"][0]["env"][0] == {"name": "CUSTOM", "value": "keep"}
+    assert result["volumes"][0] == {"name": "data", "emptyDir": {}}
+    assert updated["jobs"] == config["jobs"]
+    assert with_kubernetes_runtime_pins(updated) == updated
+
+
+def test_context_override_and_existing_constraint_files_are_pinned():
+    pod = {
+        "spec": {
+            "containers": [
+                {"env": [{"name": "UV_CONSTRAINT", "value": "/etc/user.txt"}]}
+            ]
+        }
+    }
+    config = {"kubernetes": {"context_configs": {"selected": {"pod_config": pod}}}}
+
+    updated = with_kubernetes_runtime_pins(config)
+    selected = updated["kubernetes"]["context_configs"]["selected"]["pod_config"]
+
+    assert _constraints(selected).startswith("/etc/user.txt ")
+    assert _constraints(selected).endswith("/constraints.txt")
+    assert len(selected["spec"]["containers"]) == 1
+    assert with_kubernetes_runtime_pins(updated) == updated
+
+
+@pytest.mark.parametrize(
+    "change", ["annotation", "volume", "mount", "valueFrom", "duplicate_env"]
+)
+def test_conflicting_reserved_settings_fail_before_launch(change):
+    config = with_kubernetes_runtime_pins({})
+    pod = config["kubernetes"]["pod_config"]
+    if change == "annotation":
+        pod["metadata"]["annotations"]["npa.nebius.com/sky-runtime-constraints"] = (
+            "skypilot==0.14.3"
+        )
+    elif change == "volume":
+        pod["spec"]["volumes"][0] = {"name": "npa-sky-runtime-pins", "emptyDir": {}}
+    elif change == "mount":
+        _main(pod)["volumeMounts"][0]["readOnly"] = False
+    elif change == "valueFrom":
+        _main(pod)["env"] = [
+            {
+                "name": "UV_CONSTRAINT",
+                "valueFrom": {"secretKeyRef": {"name": "constraints", "key": "path"}},
+            }
+        ]
+    else:
+        _main(pod)["env"] *= 2
+
+    with pytest.raises(ValueError):
+        with_kubernetes_runtime_pins(config)
+
+
+def test_task_constraints_keep_pins_after_overriding_global_env():
+    documents = [
+        {
+            "config": {
+                "kubernetes": {
+                    "pod_config": {
+                        "spec": {
+                            "containers": [
+                                {
+                                    "name": "ray-node",
+                                    "env": [
+                                        {
+                                            "name": "UV_CONSTRAINT",
+                                            "value": "/task/pins.txt",
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    }
+                }
+            }
+        }
+    ]
+
+    pin_task_runtime_constraints(documents)
+    pod = documents[0]["config"]["kubernetes"]["pod_config"]
+
+    assert _constraints(pod).startswith("/task/pins.txt ")
+    assert _constraints(pod).endswith("/constraints.txt")
+    assert "volumes" not in pod["spec"]  # Inherited from the global config.
+    original = deepcopy(documents)
+    pin_task_runtime_constraints(documents)
+    assert documents == original
+
+
+def test_task_without_constraint_override_is_not_rewritten():
+    documents = [
+        {
+            "config": {
+                "kubernetes": {
+                    "pod_config": {
+                        "spec": {
+                            "containers": [
+                                {
+                                    "name": "ray-node",
+                                    "env": [{"name": "CUSTOM", "value": "keep"}],
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    ]
+    original = deepcopy(documents)
+    pin_task_runtime_constraints(documents)
+    assert documents == original
+
+
+def test_named_and_legacy_main_container_overrides_both_keep_constraints():
+    pod = {
+        "spec": {
+            "containers": [
+                {"name": "ray-node"},
+                {"env": [{"name": "UV_CONSTRAINT", "value": "/legacy.txt"}]},
+            ]
+        }
+    }
+    result = with_kubernetes_runtime_pins({"kubernetes": {"pod_config": pod}})
+    containers = result["kubernetes"]["pod_config"]["spec"]["containers"]
+    for container in containers:
+        assert any(
+            entry["name"] == "UV_CONSTRAINT"
+            and entry["value"].endswith("/constraints.txt")
+            for entry in container["env"]
+        )
+
+
+def test_task_context_override_preserves_its_constraint_file():
+    pod = {
+        "spec": {
+            "containers": [
+                {"env": [{"name": "UV_CONSTRAINT", "value": "/context.txt"}]}
+            ]
+        }
+    }
+    documents = [
+        {
+            "config": {
+                "kubernetes": {"context_configs": {"selected": {"pod_config": pod}}}
+            }
+        }
+    ]
+    pin_task_runtime_constraints(documents)
+    assert _constraints(pod).startswith("/context.txt ")
+    assert _constraints(pod).endswith("/constraints.txt")
+
+
+def test_custom_metadata_cannot_override_the_projected_constraints():
+    config = {
+        "kubernetes": {
+            "custom_metadata": {
+                "annotations": {"npa.nebius.com/sky-runtime-constraints": "ray==2.56.1"}
+            }
+        }
+    }
+    with pytest.raises(ValueError, match="custom metadata"):
+        with_kubernetes_runtime_pins(config)
+    with pytest.raises(ValueError, match="custom metadata"):
+        pin_task_runtime_constraints([{"config": config}])
+
+
+def test_file_mount_cannot_shadow_the_projected_constraints():
+    pod = {
+        "spec": {
+            "containers": [
+                {
+                    "volumeMounts": [
+                        {
+                            "name": "other",
+                            "mountPath": "/etc/npa-sky-runtime-pins/constraints.txt",
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+    with pytest.raises(ValueError, match="runtime pins"):
+        with_kubernetes_runtime_pins({"kubernetes": {"pod_config": pod}})
+
+
+def test_native_controller_does_not_receive_kubernetes_pins():
+    config = _controller_config_for_execution(
+        {}, controller_backend="nebius", infra="nebius"
+    )
+    assert "kubernetes" not in config
+
+
+def test_kubernetes_controller_receives_the_same_pins_as_workers():
+    config = _controller_config_for_execution(
+        {}, controller_backend="kubernetes", infra="k8s/selected"
+    )
+    assert config["jobs"]["controller"]["resources"]["region"] == "selected"
+    assert "skypilot==0.12.2" in str(config["kubernetes"]["pod_config"])

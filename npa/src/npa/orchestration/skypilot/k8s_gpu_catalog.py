@@ -305,6 +305,9 @@ def kubernetes_sky_environment(
         raise RuntimeError("SkyPilot Kubernetes configuration must be a mapping")
     kubernetes["allowed_contexts"] = [context]
     config["allowed_clouds"] = ["kubernetes"]
+    from npa.orchestration.skypilot.pod_runtime import with_kubernetes_runtime_pins
+
+    config = with_kubernetes_runtime_pins(config)
     config_bytes = yaml.safe_dump(config, sort_keys=True).encode()
     config_path = scope / "client-config.yaml"
     write_config = False
