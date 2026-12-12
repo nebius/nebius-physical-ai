@@ -1,8 +1,7 @@
 # Keep the checkpoint runtime identical to the required security gate.
 torch==2.14.0
-# Reject filelock releases affected by CVE-2026-112907, CVE-2026-112913,
-# and CVE-2026-112940.
-filelock>=4.2.1
+# Require the FileLock fixes through the 4.3.0 security release.
+filelock>=4.3.0
 # Reject setuptools releases affected by GHSA-xmj3-9gf7-h52w.
 # Reject the OAuthLib releases affected by CVE-2026-49264, CVE-2026-49265,
 # and CVE-2026-49272.
@@ -15,8 +14,6 @@ aiohttp>=3.14.4
 certifi>=2026.10.19
 # Exclude GitPython versions affected by CVE-2026-114145 in CI.
 gitpython>=3.2.1
-# Exclude FileLock versions affected by the current CI dependency advisories.
-filelock>=4.2.1
 # Exclude the affected setuptools metadata parser in every CI environment.
 setuptools>=84.1.0
 # Exclude OpenTelemetry API releases affected by CVE-2026-126360 in CI.

@@ -65,7 +65,7 @@ def test_oauthlib_security_floor_is_locked() -> None:
     "name,vulnerable,patched",
     [
         ("certifi", "2026.7.22", "2026.10.19"),
-        ("filelock", "4.0.10", "4.2.1"),
+        ("filelock", "4.2.4", "4.3.0"),
         ("gitpython", "3.2.0", "3.2.1"),
         ("opentelemetry-api", "1.45.1", "1.45.2"),
         ("pyasn1", "0.6.4", "0.6.5"),
