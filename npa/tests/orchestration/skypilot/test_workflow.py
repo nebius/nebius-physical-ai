@@ -887,6 +887,7 @@ def test_libero_submit_uses_one_identity_for_unchanged_noncanonical_yaml(
     yaml_bytes = (
         b"# Representation differences must not look like executable drift.\n"
         b"name: 'exact-source-profile'\nresources: {cloud: kubernetes}\n"
+        b"setup: echo original-setup\nrun: echo original-run\n"
     )
     yaml_path.write_bytes(yaml_bytes)
     executable_bytes = yaml.safe_dump_all(

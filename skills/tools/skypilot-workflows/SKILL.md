@@ -84,6 +84,24 @@ service-account refreshes to the actual profile and key, while explicit bearer
 files, mixed auth, and durable credential changes remain strictly checked.
 Keep legacy ownership records unchanged when resolving an identity mismatch.
 
+NPA's generated Kubernetes configurations constrain pod bootstrap to SkyPilot
+`0.12.2`, Ray `2.9.3`, and the isolated client's compatibility dependencies.
+The constraints reach workers, managed-jobs controllers, and GPU validation
+smokes through `UV_CONSTRAINT` and a read-only Downward API volume; no separate
+ConfigMap is required. A projected login profile removes only NPA's constraint
+path after SkyPilot replays the pod environment, so user setup/run environments
+retain their own dependency choices and operator constraints. Validated setup/run
+commands source the same file explicitly for Ray's non-login user shells.
+Signed LIBERO profiles retain their exact command bytes and customer-bound
+digests; their fixed runtime installs use pip.
+Pinning only the
+operator virtualenv does not constrain
+SkyPilot's early in-pod package install. Existing literal constraint paths are
+retained; incompatible versions fail resolution instead of upgrading silently.
+The generated constraints apply to new pods. Preserve active jobs and use the
+owned controller reconciliation/cleanup path before replacing an old controller.
+See `docs/orchestration/skypilot-setup.md#kubernetes-pod-runtime-pins`.
+
 The Kubernetes controller is the default path (`W9-skypilot-k8s-controller`). The VM controller exists only as a fallback.
 
 For workflows that write S3 state or artifacts, supply `config.bucket` and a

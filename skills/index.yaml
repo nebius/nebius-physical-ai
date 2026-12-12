@@ -1023,7 +1023,7 @@ skills:
           - workflows/testing/scenario-gen-smoke.yaml
   - name: skypilot-workflows
     category: tools
-    when_to_use: "Run or debug how the engine renders and submits SkyPilot from an npa.workflow spec: invocation, limits, JobGroups, multi-node tasks, runner scripts, and cleanup; use author-npa-workflow for authoring."
+    when_to_use: "Run or debug how the engine renders and submits SkyPilot from an npa.workflow spec: pod bootstrap version constraints, invocation, limits, JobGroups, multi-node tasks, runner scripts, and cleanup; use author-npa-workflow for authoring."
     path: skills/tools/skypilot-workflows/SKILL.md
     smoke:
       - type: cli_help

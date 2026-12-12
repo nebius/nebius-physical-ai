@@ -171,6 +171,11 @@ MANUAL_GATES = {
         "requires a dedicated operator-selected queue, protected actual-check receipts "
         "and independently obtained review evidence; shared-agent runners cannot synthesize these"
     ),
+    "NPA_E2E_SKYPILOT_POD_RUNTIME": (
+        "requires the separately bootstrapped SkyPilot 0.12.2 interpreter because its "
+        "dependencies are isolated from NPA; CPU-only merge validation starts no API "
+        "and needs no cloud access; run with npa/tests/e2e/README.md"
+    ),
     "NPA_E2E_SKYPILOT_LOCAL_DAEMON": (
         "restarts a real local API daemon in an isolated CPU-only PID/network namespace"
     ),
