@@ -92,6 +92,8 @@ ConfigMap is required. A projected login profile removes only NPA's constraint
 path after SkyPilot replays the pod environment, so user setup/run environments
 retain their own dependency choices and operator constraints. Validated setup/run
 commands source the same file explicitly for Ray's non-login user shells.
+Signed LIBERO profiles retain their exact command bytes and customer-bound
+digests; their fixed runtime installs use pip.
 Pinning only the
 operator virtualenv does not constrain
 SkyPilot's early in-pod package install. Existing literal constraint paths are

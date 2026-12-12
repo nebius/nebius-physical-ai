@@ -1226,7 +1226,8 @@ def _prepare_workflow_submission(
         extra_env=extra_env,
         target=execution_target,
     )
-    isolate_task_runtime_dependencies(docs)
+    if not libero_submission:
+        isolate_task_runtime_dependencies(docs)
     # Refuse and sanitize before any submission artifact exists.
     directory = _submission_dir(
         submission_id if submission_id is not None else run_id,

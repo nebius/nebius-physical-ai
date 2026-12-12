@@ -372,3 +372,27 @@ def test_non_login_ray_shell_releases_bootstrap_pins(tmp_path, monkeypatch, phas
         text=True,
     )
     assert result.stdout == "/user.txt"
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "byof-solution-smoke-libero-b200-gpu.yaml",
+        "byof-solution-smoke-libero-customer-b200-gpu.yaml",
+    ],
+)
+def test_signed_libero_commands_and_profile_digests_are_preserved(profile):
+    from pathlib import Path
+
+    import yaml
+
+    from npa.execution_preflight import libero_executable_profile_sha256
+    from npa.workflows.byof import libero_customer
+
+    path = Path(libero_customer.__file__).parent / "profiles" / profile
+    documents = list(yaml.safe_load_all(path.read_text()))
+    original = deepcopy(documents)
+    digest = libero_executable_profile_sha256(documents)
+    isolate_task_runtime_dependencies(documents)
+    assert documents == original
+    assert libero_executable_profile_sha256(documents) == digest

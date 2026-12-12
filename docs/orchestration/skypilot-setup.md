@@ -347,7 +347,9 @@ remove only NPA's bootstrap constraint path. After validating the original task
 inputs, NPA also prefixes user setup/run commands to source this profile: Ray
 uses a non-login shell for run commands. Application setup/run commands can
 therefore install NPA or use different dependencies in their own environments.
-Operator constraint paths remain active. No ConfigMap, init container,
+Operator constraint paths remain active. Signed LIBERO profiles keep their
+original command bytes and customer-bound digests; their fixed runtime installs
+use pip, which does not consume `UV_CONSTRAINT`. No ConfigMap, init container,
 additional image, or broader IAM permission is required. Existing pod settings and literal constraint paths are
 preserved. Conflicting versions in an existing constraints file fail dependency
 resolution rather than silently upgrading the runtime. A `UV_CONSTRAINT` using

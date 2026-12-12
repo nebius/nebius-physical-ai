@@ -100,6 +100,7 @@ def isolate_task_runtime_dependencies(documents: list[dict[str, Any]]) -> None:
 
     Args:
         documents: Validated task documents to update before submission.
+            Signed LIBERO profiles retain their original executable bytes.
 
     Returns:
         None.
@@ -107,6 +108,17 @@ def isolate_task_runtime_dependencies(documents: list[dict[str, Any]]) -> None:
     Raises:
         None.
     """
+    from npa.execution_preflight import LIBERO_PROFILE_NAME
+
+    if any(
+        document.get("name") == LIBERO_PROFILE_NAME
+        or (document.get("envs") or {}).get("NPA_LIBERO_RUNTIME_DELIVERY")
+        == "customer-run-v1"
+        for document in documents
+    ):
+        # These fixed runtimes install through pip and bind the complete task
+        # digest to customer authorization; never add unsigned command bytes.
+        return
     # Ray's user-command shell is interactive but not a login shell. It needs
     # the same release as SSH setup and nested login shells; validate signed
     # inputs before adding this generated command prefix.
