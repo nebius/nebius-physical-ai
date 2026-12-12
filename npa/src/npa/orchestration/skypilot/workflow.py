@@ -1208,7 +1208,10 @@ def _prepare_workflow_submission(
     global_config = _submission_global_config(
         runtime, controller_backend, infra, documents=docs, extra_env=extra_env
     )
-    from npa.orchestration.skypilot.pod_runtime import pin_task_runtime_constraints
+    from npa.orchestration.skypilot.pod_runtime import (
+        isolate_task_runtime_dependencies,
+        pin_task_runtime_constraints,
+    )
 
     pin_task_runtime_constraints(docs)
     env, libero_submission = _preflight_prepared_submission(
@@ -1223,6 +1226,7 @@ def _prepare_workflow_submission(
         extra_env=extra_env,
         target=execution_target,
     )
+    isolate_task_runtime_dependencies(docs)
     # Refuse and sanitize before any submission artifact exists.
     directory = _submission_dir(
         submission_id if submission_id is not None else run_id,

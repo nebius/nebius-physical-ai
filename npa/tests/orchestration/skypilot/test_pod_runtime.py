@@ -5,6 +5,7 @@ from copy import deepcopy
 import pytest
 
 from npa.orchestration.skypilot.pod_runtime import (
+    isolate_task_runtime_dependencies,
     pin_task_runtime_constraints,
     with_kubernetes_runtime_pins,
 )
@@ -263,3 +264,111 @@ def test_kubernetes_controller_receives_the_same_pins_as_workers():
     )
     assert config["jobs"]["controller"]["resources"]["region"] == "selected"
     assert "skypilot==0.12.2" in str(config["kubernetes"]["pod_config"])
+
+
+@pytest.mark.parametrize("container_name", [None, "ray-node"])
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"remote_identity": "NO_UPLOAD"},
+        {"pod_config": {"spec": {"imagePullSecrets": [{"name": "registry"}]}}},
+    ],
+)
+def test_context_without_constraint_override_inherits_the_global_env(
+    container_name, context
+):
+    container = {"env": [{"name": "UV_CONSTRAINT", "value": "/user.txt"}]}
+    if container_name:
+        container["name"] = container_name
+    config = {
+        "kubernetes": {
+            "pod_config": {"spec": {"containers": [container]}},
+            "context_configs": {"selected": context},
+        }
+    }
+    result = with_kubernetes_runtime_pins(config)
+    assert result["kubernetes"]["context_configs"]["selected"] == context
+    assert _constraints(result["kubernetes"]["pod_config"]).startswith("/user.txt ")
+
+
+@pytest.mark.parametrize(
+    "user_constraints", ["", "/user.txt", "/first.txt /second.txt", "/literal-*.txt"]
+)
+def test_login_profile_releases_only_bootstrap_constraints(tmp_path, user_constraints):
+    import os
+    import shlex
+    import subprocess
+
+    pod = with_kubernetes_runtime_pins({})["kubernetes"]["pod_config"]
+    bootstrap_value = " ".join(filter(None, [user_constraints, _constraints(pod)]))
+    profiles = tmp_path / "profile.d"
+    profiles.mkdir()
+    (profiles / "container_env_var.sh").write_text(
+        "export UV_CONSTRAINT=" + shlex.quote(bootstrap_value) + "\n"
+    )
+    annotations = pod["metadata"]["annotations"]
+    release = annotations["npa.nebius.com/sky-runtime-profile"]
+    mount = next(item for item in _main(pod)["volumeMounts"] if "subPath" in item)
+    (profiles / mount["mountPath"].split("/")[-1]).write_text(release)
+    # Replay SkyPilot's exported pod env, then the generated login profile.
+    result = subprocess.run(
+        [
+            "/bin/sh",
+            "-c",
+            'for profile in "$1"/*.sh; do . "$profile"; done; printf "%s" "${UV_CONSTRAINT-}"',
+            "profile-test",
+            str(profiles),
+        ],
+        env={**os.environ, "UV_CONSTRAINT": bootstrap_value},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.split() == user_constraints.split()
+    assert mount["subPath"] == "release.sh"
+    assert mount["readOnly"] is True
+
+
+def test_ray_and_setup_commands_release_pins_after_input_validation():
+    documents = [{"setup": "echo setup", "run": "echo run"}, {"run": None}]
+    isolate_task_runtime_dependencies(documents)
+    for phase in ("setup", "run"):
+        assert documents[0][phase].startswith(
+            "if [ -r /etc/profile.d/zz-npa-sky-runtime-pins.sh ];"
+        )
+        assert documents[0][phase].endswith("echo " + phase)
+    assert documents[1] == {"run": None}
+    original = deepcopy(documents)
+    isolate_task_runtime_dependencies(documents)
+    assert documents == original
+
+
+@pytest.mark.parametrize("phase", ["setup", "run"])
+def test_non_login_ray_shell_releases_bootstrap_pins(tmp_path, monkeypatch, phase):
+    import os
+    import subprocess
+
+    from npa.orchestration.skypilot import pod_runtime
+
+    pod = with_kubernetes_runtime_pins({})["kubernetes"]["pod_config"]
+    profile = tmp_path / "release.sh"
+    profile.write_text(
+        pod["metadata"]["annotations"]["npa.nebius.com/sky-runtime-profile"]
+    )
+    monkeypatch.setattr(pod_runtime, "_PROFILE", str(profile))
+    documents = [{phase: 'printf "%s" "${UV_CONSTRAINT-}"'}]
+    isolate_task_runtime_dependencies(documents)
+    script = tmp_path / "ray-task.sh"
+    script.write_text(documents[0][phase])
+    result = subprocess.run(
+        ["/bin/bash", "--noprofile", "--norc", "-i", str(script)],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "UV_CONSTRAINT": "/user.txt " + _constraints(pod),
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout == "/user.txt"

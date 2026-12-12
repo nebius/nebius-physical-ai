@@ -12,6 +12,8 @@ from npa.orchestration.skypilot._bin import (
 )
 
 _ANNOTATION = "npa.nebius.com/sky-runtime-constraints"
+_PROFILE_ANNOTATION = "npa.nebius.com/sky-runtime-profile"
+_PROFILE = "/etc/profile.d/zz-npa-sky-runtime-pins.sh"
 _VOLUME = "npa-sky-runtime-pins"
 _DIRECTORY = "/etc/npa-sky-runtime-pins"
 _CONSTRAINT = f"{_DIRECTORY}/constraints.txt"
@@ -22,6 +24,30 @@ _PINS = (
     f"skypilot=={REQUIRED_SKYPILOT_VERSION}\nray==2.9.3\n"
     f"fastapi=={REQUIRED_SKYPILOT_FASTAPI_VERSION}\n{_DEPENDENCIES}"
 )
+
+# SkyPilot starts bootstrap in a non-login shell, then replays the container's
+# environment in login shells through container_env_var.sh. Release only our
+# constraint after that replay so application environments can install NPA.
+_RELEASE_PINS = f'''# Sourced after SkyPilot's container_env_var.sh by login shells.
+npa_sky_user_constraints="$(
+    set -f
+    for npa_sky_constraint in ${{UV_CONSTRAINT-}}; do
+        if [ "$npa_sky_constraint" != "{_CONSTRAINT}" ]; then
+            printf '%s\n' "$npa_sky_constraint"
+        fi
+    done
+)"
+if [ -n "$npa_sky_user_constraints" ]; then
+    export UV_CONSTRAINT="$npa_sky_user_constraints"
+else
+    unset UV_CONSTRAINT
+fi
+unset npa_sky_user_constraints
+'''
+_FILES = {
+    "constraints.txt": (_ANNOTATION, _PINS),
+    "release.sh": (_PROFILE_ANNOTATION, _RELEASE_PINS),
+}
 
 
 def with_kubernetes_runtime_pins(config: dict[str, Any]) -> dict[str, Any]:
@@ -38,9 +64,13 @@ def with_kubernetes_runtime_pins(config: dict[str, Any]) -> dict[str, Any]:
     """
     updated = deepcopy(config)
     kubernetes = updated.setdefault("kubernetes", {})
-    for settings in [kubernetes, *kubernetes.get("context_configs", {}).values()]:
+    _validate_custom_metadata(kubernetes)
+    _pin_pod(kubernetes.setdefault("pod_config", {}))
+    for settings in kubernetes.get("context_configs", {}).values():
         _validate_custom_metadata(settings)
-        _pin_pod(settings.setdefault("pod_config", {}))
+        # Inherit global pins unless this context already replaces the env.
+        # Injecting a new env here would discard a global user constraint.
+        _pin_task_pod(settings.get("pod_config") or {})
     return updated
 
 
@@ -65,10 +95,34 @@ def pin_task_runtime_constraints(documents: list[dict[str, Any]]) -> None:
             _pin_task_pod(context.get("pod_config") or {})
 
 
+def isolate_task_runtime_dependencies(documents: list[dict[str, Any]]) -> None:
+    """Release bootstrap constraints at each user command boundary.
+
+    Args:
+        documents: Validated task documents to update before submission.
+
+    Returns:
+        None.
+
+    Raises:
+        None.
+    """
+    # Ray's user-command shell is interactive but not a login shell. It needs
+    # the same release as SSH setup and nested login shells; validate signed
+    # inputs before adding this generated command prefix.
+    prefix = f"if [ -r {_PROFILE} ]; then . {_PROFILE}; fi\n"
+    for document in documents:
+        for phase in ("setup", "run"):
+            command = document.get(phase)
+            if isinstance(command, str) and not command.startswith(prefix):
+                document[phase] = prefix + command
+
+
 def _validate_custom_metadata(config):
     annotations = (config.get("custom_metadata") or {}).get("annotations") or {}
-    if _ANNOTATION in annotations and annotations[_ANNOTATION] != _PINS:
-        raise ValueError("SkyPilot custom metadata conflicts with NPA runtime pins")
+    for annotation, contents in _FILES.values():
+        if annotation in annotations and annotations[annotation] != contents:
+            raise ValueError("SkyPilot custom metadata conflicts with NPA runtime pins")
 
 
 def _pin_task_pod(pod):
@@ -99,24 +153,10 @@ def _merge_named(items, value, key="name"):
 
 def _pin_pod(pod):
     annotations = pod.setdefault("metadata", {}).setdefault("annotations", {})
-    _require_reserved(annotations, _ANNOTATION, _PINS)
+    for annotation, contents in _FILES.values():
+        _require_reserved(annotations, annotation, contents)
     spec = pod.setdefault("spec", {})
-    _merge_named(
-        spec.setdefault("volumes", []),
-        {
-            "name": _VOLUME,
-            "downwardAPI": {
-                "items": [
-                    {
-                        "path": "constraints.txt",
-                        "fieldRef": {
-                            "fieldPath": f"metadata.annotations['{_ANNOTATION}']"
-                        },
-                    }
-                ]
-            },
-        },
-    )
+    _merge_named(spec.setdefault("volumes", []), _runtime_volume())
     containers = spec.setdefault("containers", [])
     # SkyPilot also accepts nameless first-container overrides; pin each block
     # that can merge onto its main container, independent of list ordering.
@@ -128,16 +168,38 @@ def _pin_pod(pod):
         _pin_container(container)
 
 
-def _pin_container(container):
+def _runtime_volume():
+    return {
+        "name": _VOLUME,
+        "downwardAPI": {
+            "items": [
+                {
+                    "path": path,
+                    "fieldRef": {"fieldPath": f"metadata.annotations['{annotation}']"},
+                }
+                for path, (annotation, _) in _FILES.items()
+            ]
+        },
+    }
+
+
+def _pin_mounts(container):
     mounts = container.setdefault("volumeMounts", [])
-    mount = {"name": _VOLUME, "mountPath": _DIRECTORY, "readOnly": True}
-    if any(
-        (item.get("mountPath") == _DIRECTORY and item != mount)
-        or str(item.get("mountPath") or "").startswith(_DIRECTORY + "/")
-        for item in mounts
-    ):
-        raise ValueError("SkyPilot pod config conflicts with NPA runtime pins")
-    _merge_named(mounts, mount)
+    for path, filename in ((_DIRECTORY, None), (_PROFILE, "release.sh")):
+        mount = {"name": _VOLUME, "mountPath": path, "readOnly": True}
+        if filename:
+            mount["subPath"] = filename
+        if any(
+            (item.get("mountPath") == path and item != mount)
+            or str(item.get("mountPath") or "").startswith(path + "/")
+            for item in mounts
+        ):
+            raise ValueError("SkyPilot pod config conflicts with NPA runtime pins")
+        _merge_named(mounts, mount, key="mountPath")
+
+
+def _pin_container(container):
+    _pin_mounts(container)
     env = container.setdefault("env", [])
     constraints = [item for item in env if item.get("name") == "UV_CONSTRAINT"]
     if len(constraints) > 1 or any("valueFrom" in item for item in constraints):

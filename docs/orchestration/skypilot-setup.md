@@ -339,8 +339,16 @@ Ray patches and fail with `Hunk #2 FAILED at 149` in `command_runner.py`.
 Generated SkyPilot configurations project the pins from a pod annotation into
 a read-only Downward API volume at `/etc/npa-sky-runtime-pins`. The `ray-node`
 container receives its constraints file through `UV_CONSTRAINT`, available
-before startup. No ConfigMap, init container, additional image, or broader IAM
-permission is required. Existing pod settings and literal constraint paths are
+before startup. A second projected file is mounted read-only at
+`/etc/profile.d/zz-npa-sky-runtime-pins.sh`. SkyPilot starts bootstrap in a
+non-login shell and saves its pod environment in `container_env_var.sh`;
+subsequent login shells source the NPA file after that environment replay and
+remove only NPA's bootstrap constraint path. After validating the original task
+inputs, NPA also prefixes user setup/run commands to source this profile: Ray
+uses a non-login shell for run commands. Application setup/run commands can
+therefore install NPA or use different dependencies in their own environments.
+Operator constraint paths remain active. No ConfigMap, init container,
+additional image, or broader IAM permission is required. Existing pod settings and literal constraint paths are
 preserved. Conflicting versions in an existing constraints file fail dependency
 resolution rather than silently upgrading the runtime. A `UV_CONSTRAINT` using
 `valueFrom` must be changed to a literal path so NPA can preserve both files.

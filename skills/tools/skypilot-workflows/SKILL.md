@@ -88,7 +88,12 @@ NPA's generated Kubernetes configurations constrain pod bootstrap to SkyPilot
 `0.12.2`, Ray `2.9.3`, and the isolated client's compatibility dependencies.
 The constraints reach workers, managed-jobs controllers, and GPU validation
 smokes through `UV_CONSTRAINT` and a read-only Downward API volume; no separate
-ConfigMap is required. Pinning only the operator virtualenv does not constrain
+ConfigMap is required. A projected login profile removes only NPA's constraint
+path after SkyPilot replays the pod environment, so user setup/run environments
+retain their own dependency choices and operator constraints. Validated setup/run
+commands source the same file explicitly for Ray's non-login user shells.
+Pinning only the
+operator virtualenv does not constrain
 SkyPilot's early in-pod package install. Existing literal constraint paths are
 retained; incompatible versions fail resolution instead of upgrading silently.
 The generated constraints apply to new pods. Preserve active jobs and use the
