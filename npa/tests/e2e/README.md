@@ -167,3 +167,22 @@ variable has no default; the test skips when
 it is absent. Deploy the candidate to a disposable CPU agent in an isolated
 project first, then run with `NPA_INTEGRATION_E2E=1`. Destroy the exact test agent
 and its owned storage after capturing evidence, following the teardown skill.
+
+
+## SkyPilot pod runtime configuration
+
+The CPU-only native merge regression requires the isolated SkyPilot `0.12.2`
+interpreter prepared with `npa skypilot bootstrap`; SkyPilot's dependencies stay
+separate from the NPA environment. Set `NPA_SKYPILOT_BIN` to that runtime's `sky`
+executable, then run:
+
+```bash
+NPA_E2E_SKYPILOT_POD_RUNTIME=1 \
+  npa/.venv/bin/python -m pytest npa/tests/e2e/test_skypilot_pod_runtime.py -q
+```
+
+This opt-in check exercises SkyPilot's actual global/context and pod-template
+merge passes, including named and legacy unnamed containers. It verifies that
+operator constraints survive and that projected files are not duplicated. It
+uses a temporary home, starts no API daemon, requires no cloud credentials,
+and creates no cloud workloads.
