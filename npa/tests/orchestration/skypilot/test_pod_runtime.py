@@ -179,23 +179,25 @@ def test_task_without_constraint_override_is_not_rewritten():
     assert documents == original
 
 
-def test_named_and_legacy_main_container_overrides_both_keep_constraints():
-    pod = {
-        "spec": {
-            "containers": [
-                {"name": "ray-node"},
-                {"env": [{"name": "UV_CONSTRAINT", "value": "/legacy.txt"}]},
-            ]
-        }
-    }
+@pytest.mark.parametrize("named_first", [False, True])
+def test_named_and_legacy_main_container_blocks_preserve_existing_constraints(
+    named_first,
+):
+    containers = [{}, {"name": "ray-node"}]
+    if named_first:
+        containers.reverse()
+    containers[0]["env"] = [{"name": "UV_CONSTRAINT", "value": "/legacy.txt"}]
+    pod = {"spec": {"containers": containers}}
     result = with_kubernetes_runtime_pins({"kubernetes": {"pod_config": pod}})
-    containers = result["kubernetes"]["pod_config"]["spec"]["containers"]
-    for container in containers:
-        assert any(
-            entry["name"] == "UV_CONSTRAINT"
-            and entry["value"].endswith("/constraints.txt")
-            for entry in container["env"]
-        )
+    updated = result["kubernetes"]["pod_config"]
+    assert _constraints(updated).split() == [
+        "/legacy.txt",
+        "/etc/npa-sky-runtime-pins/constraints.txt",
+    ]
+    assert not any(
+        entry["name"] == "UV_CONSTRAINT"
+        for entry in updated["spec"]["containers"][1]["env"]
+    )
 
 
 def test_task_context_override_preserves_its_constraint_file():

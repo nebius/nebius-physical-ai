@@ -182,7 +182,7 @@ NPA_E2E_SKYPILOT_POD_RUNTIME=1 \
 ```
 
 This opt-in check exercises SkyPilot's actual global/context and pod-template
-merge passes, including named and legacy unnamed containers. It verifies that
+merge passes, including named and legacy unnamed containers and mixed blocks. It verifies that
 operator constraints survive and that projected files are not duplicated. It
 uses a temporary home, starts no API daemon, requires no cloud credentials,
 and creates no cloud workloads.

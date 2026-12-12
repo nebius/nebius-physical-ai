@@ -25,7 +25,9 @@ print(json.dumps(base))
 """
 
 
-@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize(
+    "container_names", [(None,), ("ray-node",), (None, "ray-node"), ("ray-node", None)]
+)
 @pytest.mark.parametrize(
     "context",
     [
@@ -34,7 +36,7 @@ print(json.dumps(base))
     ],
 )
 def test_native_context_merge_preserves_global_user_constraints(
-    tmp_path, named, context
+    tmp_path, container_names, context
 ):
     """Exercise both upstream merge passes, including legacy unnamed containers."""
     if os.environ.get("NPA_E2E_SKYPILOT_POD_RUNTIME") != "1":
@@ -43,13 +45,12 @@ def test_native_context_merge_preserves_global_user_constraints(
         )
     sky_bin = os.environ.get("NPA_SKYPILOT_BIN")
     assert sky_bin, "Set NPA_SKYPILOT_BIN to the pinned isolated runtime"
-    container = {"env": [{"name": "UV_CONSTRAINT", "value": "/user.txt"}]}
-    if named:
-        container["name"] = "ray-node"
+    containers = [{"name": name} if name else {} for name in container_names]
+    containers[0]["env"] = [{"name": "UV_CONSTRAINT", "value": "/user.txt"}]
     config = with_kubernetes_runtime_pins(
         {
             "kubernetes": {
-                "pod_config": {"spec": {"containers": [container]}},
+                "pod_config": {"spec": {"containers": containers}},
                 "context_configs": {"selected": context},
             }
         }

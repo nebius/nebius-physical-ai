@@ -176,8 +176,17 @@ def _pin_pod(pod):
     if not main:
         main = [{"name": "ray-node"}]
         containers.extend(main)
-    for container in main:
-        _pin_container(container)
+    # Named and legacy blocks can both merge onto the main container. An
+    # empty later block must not replace an earlier operator constraint.
+    explicit_constraints = any(
+        entry.get("name") == "UV_CONSTRAINT"
+        for container in main
+        for entry in container.get("env", [])
+    )
+    for index, container in enumerate(main):
+        _pin_container(
+            container, default_constraint=not explicit_constraints and index == 0
+        )
 
 
 def _runtime_volume():
@@ -210,14 +219,15 @@ def _pin_mounts(container):
         _merge_named(mounts, mount, key="mountPath")
 
 
-def _pin_container(container):
+def _pin_container(container, *, default_constraint):
     _pin_mounts(container)
     env = container.setdefault("env", [])
     constraints = [item for item in env if item.get("name") == "UV_CONSTRAINT"]
     if len(constraints) > 1 or any("valueFrom" in item for item in constraints):
         raise ValueError("SkyPilot UV_CONSTRAINT must use one literal value")
     if not constraints:
-        env.append({"name": "UV_CONSTRAINT", "value": _CONSTRAINT})
+        if default_constraint:
+            env.append({"name": "UV_CONSTRAINT", "value": _CONSTRAINT})
         return
     entry = constraints[0]
     _pin_constraint_entry(entry)
