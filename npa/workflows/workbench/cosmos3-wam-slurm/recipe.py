@@ -169,6 +169,11 @@ exec srun --ntasks={settings["nodes"]} --ntasks-per-node=1 \\
 
 
 PHASE_FILES = ("phase_sampler.py", "phase-labels.json")
+PHASE_LAYOUT = (
+    "phase checkpoint must live under "
+    "<run>/output/cosmos3_wam/libero_10/<name>/checkpoints"
+)
+PHASE_STARTS = {1100: 1000, 1500: 1100}
 
 
 def _dcp_storage(directory):
@@ -220,9 +225,14 @@ def _check_checkpoint_shards(checkpoint):
         _check_dcp_component(checkpoint / component)
 
 
-def _check_phase_checkpoint(checkpoint):
-    if checkpoint.name != "iter_000001000":
-        raise ValueError("expected a full update-1,000 checkpoint named iter_000001000")
+def _check_phase_checkpoint(checkpoint, step=1000):
+    name = f"iter_{step:09d}"
+    if checkpoint.name != name:
+        raise ValueError(f"expected a full update-{step:,} checkpoint named {name}")
+    if not checkpoint.is_dir():
+        raise ValueError(f"phase checkpoint is missing: {checkpoint}")
+    if checkpoint.is_symlink() or any(p.is_symlink() for p in checkpoint.rglob("*")):
+        raise ValueError("phase checkpoint contains symbolic links")
     _check_checkpoint_shards(checkpoint)
 
 
@@ -233,27 +243,186 @@ def _phase_hashes(directory):
     }
 
 
+def _digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _checkpoint_files(checkpoint):
+    """Hash every checkpoint file in the smoke report's manifest shape."""
+    files = {}
+    for path in sorted(checkpoint.rglob("*")):
+        if path.is_file():
+            files[str(path.relative_to(checkpoint))] = {
+                "bytes": path.stat().st_size,
+                "sha256": _digest(path),
+            }
+    return files
+
+
+def _manifest_digest(files):
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
+def _phase_parent(checkpoint):
+    """Return the parent job name and run.json for a full run checkpoint.
+
+    The checkpoint lives at
+    ``<run>/output/cosmos3_wam/libero_10/<name>/checkpoints/iter_NNNNNNNNN``,
+    so the parent run is ``checkpoint.parents[5]``. Its resolved location must
+    name the same job as the parent receipt.
+    """
+    parents = checkpoint.parents
+    if len(parents) < 6:
+        raise ValueError(PHASE_LAYOUT)
+    checkpoints, job_name, libero, cosmos, output, run = parents[:6]
+    if (
+        checkpoints.name,
+        libero.name,
+        cosmos.name,
+        output.name,
+    ) != ("checkpoints", "libero_10", "cosmos3_wam", "output"):
+        raise ValueError(PHASE_LAYOUT)
+    receipt = run / "run.json"
+    if not receipt.is_file():
+        raise ValueError("parent run.json is missing")
+    return job_name.name, receipt
+
+
+def _verify_parent(receipt_bytes, job_name, settings, start_step, expected_sha256):
+    """Verify the trusted parent receipt and the continuation it authorizes."""
+    if hashlib.sha256(receipt_bytes).hexdigest() != expected_sha256:
+        raise ValueError("parent run.json does not match --parent-run-sha256")
+    parent = json.loads(receipt_bytes)
+    if not isinstance(parent, dict) or parent.get("name") != job_name:
+        raise ValueError("phase checkpoint path does not match the parent run name")
+    if parent.get("seed") != settings["seed"]:
+        raise ValueError("parent run seed differs from the continuation")
+    if parent.get("launcher") != "torchrun":
+        raise ValueError("parent run is not a single-host torchrun run")
+    if (
+        parent.get("nodes"),
+        parent.get("gpus_per_node"),
+        parent.get("gpus"),
+    ) != (1, 8, 8):
+        raise ValueError("parent run is not one eight-GPU RTX host")
+    if _topology(parent) is not RTX_PRO_6000:
+        raise ValueError("parent run hardware is not the RTX PRO 6000")
+    if parent.get("sources") != settings["sources"]:
+        raise ValueError("parent run input pins differ from the planned sources")
+    if parent.get("steps") != start_step:
+        raise ValueError(f"parent run does not end at optimizer update {start_step:,}")
+    phase = parent.get("phase")
+    if (
+        not isinstance(phase, dict)
+        or type(phase.get("weight")) is not int
+        or phase["weight"] != 1
+    ):
+        raise ValueError("parent run is not the weight 1 arm")
+    for field in ("samples_per_rank", "gradient_accumulation", "global_batch"):
+        if parent.get(field) != settings[field]:
+            raise ValueError(f"parent and continuation disagree on {field}")
+
+
 def _phase_plan(args, settings):
     weight = getattr(args, "phase_weight", None)
     checkpoint = getattr(args, "phase_checkpoint", None)
+    parent_run_sha256 = getattr(args, "parent_run_sha256", None)
     if weight is None and checkpoint is None:
+        if parent_run_sha256 is not None:
+            raise ValueError(
+                "--parent-run-sha256 requires --phase-weight and --phase-checkpoint"
+            )
+        if settings.get("launcher") == "torchrun" and settings["steps"] in PHASE_STARTS:
+            raise ValueError(
+                "RTX continuation requires --phase-weight and --phase-checkpoint"
+            )
         return None
     if weight is None or checkpoint is None:
         raise ValueError(
             "phase continuation requires --phase-weight and --phase-checkpoint"
         )
+    if checkpoint.is_symlink():
+        raise ValueError("phase checkpoint contains symbolic links")
     if settings.get("launcher") != "torchrun" or settings["seed"] != 42:
         raise ValueError("phase continuation requires single-host torchrun and seed 42")
-    if settings["steps"] != 1100:
-        raise ValueError("phase continuation ends at optimizer update 1,100")
+    if settings["steps"] not in PHASE_STARTS:
+        raise ValueError("phase continuation ends at optimizer update 1,100 or 1,500")
+    sha256 = _phase_hashes(Path(__file__).with_name("phase"))
+    if settings["steps"] == 1100:
+        return _legacy_phase(weight, checkpoint, parent_run_sha256, sha256)
+    return _strict_phase(weight, checkpoint, parent_run_sha256, settings, sha256)
+
+
+def _legacy_phase(weight, checkpoint, parent_run_sha256, sha256):
+    """Plan the original update-1,000 to 1,100 arm unchanged."""
+    if parent_run_sha256 is not None:
+        raise ValueError(
+            "--parent-run-sha256 applies only to the update-1,500 continuation"
+        )
     checkpoint = checkpoint.resolve()
     _check_phase_checkpoint(checkpoint)
-    directory = Path(__file__).with_name("phase")
+    return {"weight": weight, "checkpoint": str(checkpoint), "sha256": sha256}
+
+
+def _strict_phase(weight, checkpoint, parent_run_sha256, settings, sha256):
+    """Plan the weight 1 update-1,100 to 1,500 continuation."""
+    start_step = PHASE_STARTS[1500]
+    if weight != 1:
+        raise ValueError("the update-1,500 continuation supports only weight 1")
+    if not isinstance(parent_run_sha256, str) or not re.fullmatch(
+        r"[0-9a-f]{64}", parent_run_sha256
+    ):
+        raise ValueError(
+            "--parent-run-sha256 must be the 64-character lowercase hex digest "
+            "of the parent run.json"
+        )
+    checkpoint = checkpoint.resolve()
+    _check_phase_checkpoint(checkpoint, start_step)
+    job_name, receipt = _phase_parent(checkpoint)
+    _verify_parent(
+        receipt.read_bytes(), job_name, settings, start_step, parent_run_sha256
+    )
+    files = _checkpoint_files(checkpoint)
     return {
         "weight": weight,
         "checkpoint": str(checkpoint),
-        "sha256": _phase_hashes(directory),
+        "sha256": sha256,
+        "start_step": start_step,
+        "parent_run_sha256": parent_run_sha256,
+        "checkpoint_files": files,
+        "checkpoint_sha256": _manifest_digest(files),
     }
+
+
+def _verify_strict_phase(checkpoint, phase, settings):
+    """Recheck the trusted parent and every checkpoint byte before launch."""
+    start_step = phase.get("start_step")
+    if settings["steps"] != 1500 or start_step != 1100:
+        raise ValueError(
+            "the strict checkpoint recheck belongs to the update-1,500 "
+            "continuation from update 1,100"
+        )
+    if type(phase.get("weight")) is not int or phase["weight"] != 1:
+        raise ValueError("the update-1,500 continuation supports only weight 1")
+    job_name, receipt = _phase_parent(checkpoint)
+    _verify_parent(
+        receipt.read_bytes(),
+        job_name,
+        settings,
+        start_step,
+        phase["parent_run_sha256"],
+    )
+    _check_phase_checkpoint(checkpoint, start_step)
+    files = _checkpoint_files(checkpoint)
+    if (
+        files != phase["checkpoint_files"]
+        or _manifest_digest(files) != phase["checkpoint_sha256"]
+    ):
+        raise ValueError("phase checkpoint changed after planning")
 
 
 def _phase_overrides(run, settings):
@@ -262,7 +431,13 @@ def _phase_overrides(run, settings):
     if _phase_hashes(directory) != phase["sha256"]:
         raise ValueError("phase input changed after planning")
     checkpoint = Path(phase["checkpoint"])
-    _check_phase_checkpoint(checkpoint)
+    strict = settings["steps"] == 1500
+    if strict != ("checkpoint_files" in phase):
+        raise ValueError("inconsistent checkpoint manifest for the selected step")
+    if strict:
+        _verify_strict_phase(checkpoint, phase, settings)
+    else:
+        _check_phase_checkpoint(checkpoint)
     latest = (
         run
         / "output/cosmos3_wam/libero_10"
@@ -271,11 +446,12 @@ def _phase_overrides(run, settings):
     )
     if latest.exists():
         raise ValueError(
-            "latest checkpoint would override update 1,000; use a fresh run directory"
+            "latest checkpoint would override the resumed step; "
+            "use a fresh run directory"
         )
     dataset = "dataloader_train.dataloader.datasets.libero.dataset"
     return [
-        "checkpoint.save_iter=100",
+        f"checkpoint.save_iter={500 if strict else 100}",
         f"checkpoint.load_path={json.dumps(str(checkpoint))}",
         "checkpoint.load_training_state=true",
         "checkpoint.strict_resume=true",
@@ -386,6 +562,12 @@ def _environment(settings, run):
 
 
 def _native_options(settings, run):
+    if (
+        settings.get("launcher") == "torchrun"
+        and settings["steps"] in PHASE_STARTS
+        and "phase" not in settings
+    ):
+        raise ValueError("missing RTX continuation phase")
     options = [
         "--sft-toml",
         str(run / "train.toml"),
@@ -410,7 +592,7 @@ def _native_options(settings, run):
     return options
 
 
-def _training_argv(settings, run, rank):
+def _training_argv(settings, run, rank, options=None):
     python = str(Path(settings["shared_root"]) / "framework/.venv/bin/python")
     return [
         python,
@@ -424,11 +606,11 @@ def _training_argv(settings, run, rank):
         "--max_restarts=0",
         "-m",
         "cosmos_framework.scripts.train",
-        *_native_options(settings, run),
+        *(options if options is not None else _native_options(settings, run)),
     ]
 
 
-def _local_argv(settings, run):
+def _local_argv(settings, run, options=None):
     python = str(Path(settings["shared_root"]) / "framework/.venv/bin/python")
     return [
         python,
@@ -438,7 +620,7 @@ def _local_argv(settings, run):
         f"--nproc_per_node={settings['gpus_per_node']}",
         "--max_restarts=0",
         str(run / "trainer_rank.py"),
-        *_native_options(settings, run),
+        *(options if options is not None else _native_options(settings, run)),
     ]
 
 
@@ -460,8 +642,10 @@ def _verify_inputs(settings, run):
     prepared = json.loads((root / "prepared.json").read_text())
     if prepared["sources"] != settings["sources"]:
         raise ValueError("prepared input revisions differ from planned revisions")
+    # A strict continuation restores all four components from the parent.
+    if "phase" not in settings and not (root / "base-dcp/model/.metadata").is_file():
+        raise ValueError("missing prepared input: base-dcp/model/.metadata")
     for item in (
-        "base-dcp/model/.metadata",
         "vae/Wan2.2_VAE.pth",
         "tokenizer/tokenizer_config.json",
         "tokenizer/vocab.json",
@@ -513,7 +697,7 @@ def _verify_gpus(expected, hardware=None):
     return {"gpu_names": names, "torch": torch.__version__, "cuda": torch.version.cuda}
 
 
-def _preflight(settings, run, rank, command, env, log):
+def _preflight(settings, run, rank, command, env, log, options=None):
     if settings.get("launcher") == "torchrun":
         subprocess.run(
             [command[0], run / "recipe.py", "decode-worker", "--run-dir", run],
@@ -528,7 +712,7 @@ def _preflight(settings, run, rank, command, env, log):
         "-m",
         "cosmos_framework.scripts.train",
         "--dryrun",
-        *_native_options(settings, run),
+        *(options if options is not None else _native_options(settings, run)),
     ]
     # Only rank zero writes resolved config during preflight; training resolves it again.
     if rank == 0:
@@ -587,6 +771,12 @@ def _worker_rank(settings, run, local):
     return rank
 
 
+def _launch_command(settings, run, rank, local, options):
+    if local:
+        return _local_argv(settings, run, options)
+    return _training_argv(settings, run, rank, options)
+
+
 def _run_worker(args, local=False):
     run = args.run_dir.resolve()
     settings_bytes = (run / "run.json").read_bytes()
@@ -596,9 +786,8 @@ def _run_worker(args, local=False):
     _verify_inputs(settings, run)
     hardware = _verify_gpus(settings["gpus_per_node"], settings.get("hardware"))
     env = _environment(settings, run)
-    command = (
-        _local_argv(settings, run) if local else _training_argv(settings, run, rank)
-    )
+    options = _native_options(settings, run)
+    command = _launch_command(settings, run, rank, local, options)
     record = {
         "rank": rank,
         "hardware": hardware,
@@ -607,7 +796,7 @@ def _run_worker(args, local=False):
     }
     _write_json(run / f"node-{rank}.started.json", record)
     with (run / f"node-{rank}.log").open("x") as log:
-        _preflight(settings, run, rank, command, env, log)
+        _preflight(settings, run, rank, command, env, log, options)
         started = time.monotonic()
         if local:
             record.update(
@@ -660,6 +849,10 @@ def _parser():
         "--phase-checkpoint",
         type=Path,
         help="Full training checkpoint for both phase arms",
+    )
+    plan.add_argument(
+        "--parent-run-sha256",
+        help="sha256 of run.json; required for the update-1,500 continuation",
     )
     node = commands.add_parser(
         "run-node", help="Run one torchrun agent per allocated node"

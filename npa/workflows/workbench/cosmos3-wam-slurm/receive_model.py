@@ -1,4 +1,4 @@
-"""Pull the qualified update-2 model to a fresh run directory on the evaluation host."""
+"""Pull a qualified trained model to a fresh run directory on the evaluation host."""
 
 import argparse
 import hashlib
@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import time
 
-from evaluate import _checkpoint_identity, _source_model
+from evaluate import _START_STEPS, _checkpoint_identity, _source_model
 
 
 def _pull(host, sources, directory):
@@ -29,7 +29,7 @@ def _pull(host, sources, directory):
     )
 
 
-def _source_receipts(destination, trusted_report_sha256):
+def _source_receipts(destination, trusted_report_sha256, step):
     if any(
         (destination / name).is_symlink()
         for name in ("native-training.json", "run.json", "qualification.json")
@@ -42,6 +42,7 @@ def _source_receipts(destination, trusted_report_sha256):
     qualified = json.loads((destination / "qualification.json").read_text())
     if (
         qualified["status"] != "passed"
+        or qualified.get("step", 2) != step
         or qualified["source_training_report_sha256"] != trusted_report_sha256
         or qualified["run_sha256"] != report["run_sha256"]
         or qualified["checkpoint_sha256"] != report["checkpoint_sha256"]
@@ -53,17 +54,19 @@ def _source_receipts(destination, trusted_report_sha256):
     settings = json.loads(run_bytes)
     if hashlib.sha256(run_bytes).hexdigest() != report["run_sha256"]:
         raise ValueError("transferred run.json differs from qualified run")
-    if (
-        settings.get("launcher") != "torchrun"
-        or settings["steps"] != 2
-        or not re.fullmatch(r"[A-Za-z0-9_-]+", settings["name"])
+    if settings.get("launcher") != "torchrun" or not re.fullmatch(
+        r"[A-Za-z0-9_-]+", settings["name"]
     ):
+        raise ValueError("expected the qualified RTX run")
+    if step == 2 and settings["steps"] != 2:
         raise ValueError("expected the qualified update-2 run")
-    expected = _source_model(report, run_bytes, 2)
+    if settings["steps"] != step and (step, settings["steps"]) != (500, 1000):
+        raise ValueError("source run does not match the requested checkpoint")
+    expected = _source_model(report, run_bytes, step)
     relative = (
         Path("output/cosmos3_wam/libero_10")
         / settings["name"]
-        / "checkpoints/iter_000000002"
+        / f"checkpoints/iter_{step:09d}"
     )
     return report, expected, relative
 
@@ -92,7 +95,9 @@ def _copy_model(host, source_run, destination, relative, expected):
     }
 
 
-def _receive(source_run, host, destination, trusted_report_sha256):
+def _receive(source_run, host, destination, trusted_report_sha256, step=2):
+    if step != 2 and step not in _START_STEPS:
+        raise ValueError("unsupported checkpoint step")
     if not re.fullmatch(r"[0-9a-f]{64}", trusted_report_sha256):
         raise ValueError(
             "supply the report SHA-256 from the passing source qualification"
@@ -103,18 +108,26 @@ def _receive(source_run, host, destination, trusted_report_sha256):
         raise ValueError("use an absolute source path and an SSH host or user@host")
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
     started = time.monotonic()
+    evidence = (
+        source_run / "qualification"
+        if step == 2
+        else source_run / f"qualification/step-{step}"
+    )
     _pull(
         host,
         [
             source_run / "run.json",
-            source_run / "qualification/native-training.json",
-            source_run / "qualification/qualification.json",
+            evidence / "native-training.json",
+            evidence / "qualification.json",
         ],
         destination,
     )
-    report, expected, relative = _source_receipts(destination, trusted_report_sha256)
+    report, expected, relative = _source_receipts(
+        destination, trusted_report_sha256, step
+    )
     result = _copy_model(host, source_run, destination, relative, expected)
     result.update(
+        step=step,
         run_sha256=report["run_sha256"],
         source_training_report_sha256=trusted_report_sha256,
         total_receive_seconds=time.monotonic() - started,
@@ -133,6 +146,9 @@ if __name__ == "__main__":
     )
     parser.add_argument("--run-dir", required=True, type=Path)
     parser.add_argument("--source-report-sha256", required=True)
+    parser.add_argument(
+        "--step", type=int, default=2, help="checkpoint step to transfer"
+    )
     args = parser.parse_args()
     os.umask(0o077)
     print(
@@ -142,6 +158,7 @@ if __name__ == "__main__":
                 args.source_host,
                 args.run_dir,
                 args.source_report_sha256,
+                args.step,
             )
         )
     )

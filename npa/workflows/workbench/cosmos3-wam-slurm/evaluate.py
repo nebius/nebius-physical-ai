@@ -390,19 +390,54 @@ def _manifest_digest(files):
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
+def _full_checkpoint(checkpoint):
+    if checkpoint.is_symlink() or any(p.is_symlink() for p in checkpoint.rglob("*")):
+        raise ValueError("checkpoint contains symbolic links")
+    for component in ("model", "optim", "scheduler", "trainer"):
+        directory = checkpoint / component
+        if not (directory / ".metadata").is_file() or not list(
+            directory.glob("*.distcp")
+        ):
+            raise ValueError(f"incomplete checkpoint: {component}")
+    manifest = {}
+    for path in sorted(checkpoint.rglob("*")):
+        if path.is_file():
+            manifest[str(path.relative_to(checkpoint))] = {
+                "bytes": path.stat().st_size,
+                "sha256": _sha256_file(path),
+            }
+    return _manifest_digest(manifest), manifest
+
+
+_SMOKE_SCHEMA = "npa.cosmos3.wam-rtx-smoke.v1"
+_CHECKPOINT_SCHEMA = "npa.cosmos3.wam-rtx-checkpoint.v1"
+# Verified parent starts for each RTX checkpoint step that may be transferred.
+_START_STEPS = {500: (0,), 1000: (0,), 1100: (1000,), 1500: (1100,)}
+
+
 def _source_model(report, run_bytes, step):
-    if (
-        report.get("schema") != "npa.cosmos3.wam-rtx-smoke.v1"
-        or report["run_sha256"] != hashlib.sha256(run_bytes).hexdigest()
-    ):
+    if report.get("run_sha256") != hashlib.sha256(run_bytes).hexdigest():
         raise ValueError("source training evidence differs from the scoring run")
-    if (
-        report.get("terminal_step") != step
-        or report["completed_optimizer_updates"] != step
-    ):
-        raise ValueError(
-            "source training evidence differs from the requested checkpoint step"
-        )
+    schema = report.get("schema")
+    terminal = report.get("terminal_step")
+    completed = report.get("completed_optimizer_updates")
+    if schema == _CHECKPOINT_SCHEMA and step in _START_STEPS:
+        start = report.get("start_step")
+        if type(start) is not int or start not in _START_STEPS[step]:
+            raise ValueError(
+                "source training evidence has an unsupported checkpoint origin"
+            )
+        if terminal != step or completed != step - start:
+            raise ValueError(
+                "source training evidence differs from the requested checkpoint step"
+            )
+    elif schema == _SMOKE_SCHEMA and step == 2:
+        if terminal != step or completed != step:
+            raise ValueError(
+                "source training evidence differs from the requested checkpoint step"
+            )
+    else:
+        raise ValueError("source training evidence has an unsupported schema")
     files = report["checkpoint_files"]
     if _manifest_digest(files) != report["checkpoint_sha256"]:
         raise ValueError("source checkpoint manifest digest mismatch")
@@ -422,6 +457,12 @@ def _source_model(report, run_bytes, step):
         ):
             raise ValueError(f"invalid source model entry: {name!r}")
     return model
+
+
+def _verify_loaded_checkpoint(checkpoint, report):
+    digest, manifest = _full_checkpoint(checkpoint)
+    if manifest != report["checkpoint_files"] or digest != report["checkpoint_sha256"]:
+        raise ValueError("reloaded files differ from the reported checkpoint")
 
 
 def _validate_transfer_measurements(receipt, expected):
@@ -451,6 +492,10 @@ def _validate_transfer_measurements(receipt, expected):
         raise ValueError("total receive time is shorter than copy and verification")
 
 
+def _requires_transfer_receipt(args):
+    return getattr(args, "require_transfer_receipt", False) or args.step in _START_STEPS
+
+
 def _scored_identity(args, checkpoint):
     started = time.monotonic()
     source = getattr(args, "source_training_report", None)
@@ -462,7 +507,7 @@ def _scored_identity(args, checkpoint):
     run_bytes = (args.run_dir / "run.json").read_bytes()
     expected = _source_model(report, run_bytes, args.step)
     transferred = args.run_dir / "transfer.json"
-    required = getattr(args, "require_transfer_receipt", False)
+    required = _requires_transfer_receipt(args)
     if required and not transferred.is_file():
         raise ValueError("the verified transfer receipt is missing")
     if transferred.exists():
@@ -473,6 +518,7 @@ def _scored_identity(args, checkpoint):
             != hashlib.sha256(raw).hexdigest()
             or receipt.get("run_sha256") != report["run_sha256"]
             or receipt.get("model_manifest_sha256") != _manifest_digest(expected)
+            or receipt.get("step", 2) != args.step
         ):
             raise ValueError("source report differs from the verified transfer")
         if required:
@@ -497,10 +543,23 @@ def _main(args):
     started = time.monotonic()
     checkpoint = _validate(args)
     reload_only = getattr(args, "reload_only", False)
+    settings = None
     if reload_only:
         settings = json.loads((args.run_dir / "run.json").read_text())
-        if args.workers != 1 or args.step != settings["steps"] or args.record_rollouts:
-            raise ValueError("reload-only requires one worker and the terminal step")
+        if (
+            args.workers != 1
+            or args.record_rollouts
+            or (
+                args.step != settings["steps"]
+                and (args.step, settings["steps"]) != (500, 1000)
+            )
+        ):
+            raise ValueError(
+                "reload-only requires one worker at the terminal or a reported step"
+            )
+    elif getattr(args, "source_training_report", None):
+        # Persist the effective requirement so a CPU recount sees the same policy.
+        args.require_transfer_receipt = _requires_transfer_receipt(args)
     args.output_dir.mkdir(parents=True, exist_ok=False, mode=0o700)
     _write(
         args.output_dir / "settings.json",
@@ -510,11 +569,23 @@ def _main(args):
         },
     )
     if reload_only:
-        from report import _checkpoint
-
+        source = getattr(args, "source_training_report", None)
+        if source is not None:
+            report = json.loads(source.read_bytes())
+            _source_model(report, (args.run_dir / "run.json").read_bytes(), args.step)
         observation = _evaluate_worker(args, checkpoint, 0, ())
         hash_started = time.monotonic()
-        digest, manifest = _checkpoint(args.run_dir, settings)
+        if source is None:
+            if args.step == settings["steps"]:
+                from report import _checkpoint
+
+                digest, manifest = _checkpoint(args.run_dir, settings)
+            else:
+                digest, manifest = _full_checkpoint(checkpoint)
+        else:
+            _verify_loaded_checkpoint(checkpoint, report)
+            digest = report["checkpoint_sha256"]
+            manifest = report["checkpoint_files"]
         hash_seconds = time.monotonic() - hash_started
         _write(args.output_dir / "checkpoint-hashes.json", manifest)
         result = {

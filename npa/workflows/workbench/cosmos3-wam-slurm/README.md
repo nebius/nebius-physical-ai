@@ -1,6 +1,50 @@
-# Cosmos 3 Nano WAM on reserved B200s with Slurm
+# Cosmos 3 Nano WAM on LIBERO-10
 
 [Workbench reference assets](../README.md) · [Full runbook](../../../../docs/workbench/cookbooks/cosmos3-wam-slurm.md) · [Measured results](../../../../docs/workbench/evidence/cosmos3-wam-scaling/README.md)
+
+## Quick start
+
+Train Cosmos 3 Nano to predict robot actions from two camera views and a task
+description. On CPU, inspect a demonstration or recount a published result.
+On RTX, start with two updates to check the training and evaluation setup.
+Use the same pinned inputs for the full run. The [RTX first-rollout
+cookbook](../../../../docs/workbench/cookbooks/cosmos3-wam-rtx-first-rollout.md)
+carries host staging, expected output files and recovery steps.
+
+For training, use the revisions pinned in [sources.json](sources.json),
+a host with eight RTX PRO 6000
+Blackwell cards, and a separate CPU simulator environment. Use one GPU for the
+ten-trial smoke evaluation and eight for the 500-trial benchmark. You can reuse
+the training host after training. The RTX path uses eager mode with driver 580.173.02 and
+PyTorch 2.10.0+cu130. Budget about 247 GB for staged inputs, the converted base
+and one terminal checkpoint, about 177 GB for each additional checkpoint and
+about 122 GB on the scoring host for a direct model receive.
+
+| Stage | Entry point | Host |
+| --- | --- | --- |
+| Inspect one demonstration | [CPU inspector in the cookbook](../../../../docs/workbench/cookbooks/cosmos3-wam-rtx-first-rollout.md#inspect-a-demonstration-before-reserving-training-gpus) | CPU only |
+| Smoke two updates and reload | [`qualify.py`](#qualify-two-updates-and-the-local-policy-reload) | 8 GPUs |
+| Train or continue a long run | [long-run path](#train-a-long-run-from-a-saved-checkpoint) | 8 GPUs |
+| Receive and score a step | [receiver and evaluator](#receive-and-score-a-reported-checkpoint) | 1 GPU for 10 trials, 8 for 500 |
+| Recount a result | [recount](#recount-a-score-on-cpu) | CPU only |
+
+The long-run path covers a fresh base run to 1,000, the 1x control to 1,100 and
+the continuation to 1,500. The two-update smoke stays separate because its
+2,700-second supervisor cannot cover a long run.
+
+### Frequently asked questions
+
+| Developer question | Short answer |
+|---|---|
+| How do I know my data is formatted correctly? | Run the [CPU inspector](../../../../docs/workbench/cookbooks/cosmos3-wam-rtx-first-rollout.md#inspect-a-demonstration-before-reserving-training-gpus). Open both camera views and compare 17 state timestamps and 16 actions with your controller log. Confirm units, coordinate frame and gripper direction separately. |
+| How do I know my training job worked? | Check that [all eight trainer processes exited and the policy reloaded](#qualify-two-updates-and-the-local-policy-reload). Verify the copied model against the saved files. Then run one simulated trial per task. |
+| Should I worry if my first checkpoint scores zero? | The [two-update check](../../../../docs/workbench/cookbooks/cosmos3-wam-rtx-first-rollout.md#measured-runtime-for-the-first-rollout) scored 0/10 with ten valid timeouts. At this stage you are checking training, saving, loading and simulation together. |
+| How long should I train? | On the same 500 initial states, the RTX run scored [429/500 at update 1,000](../../../../docs/workbench/evidence/cosmos3-wam-rtx-libero-full500/README.md) and [465/500 at update 1,500](../../../../docs/workbench/evidence/cosmos3-wam-rtx-libero-1500/README.md). Choose a target for your application before training and compare checkpoints on the same states. |
+| How much GPU capacity should I budget? | The [first 1,000 updates](../../../../docs/workbench/cookbooks/cosmos3-wam-rtx-first-rollout.md#measured-runtime-for-the-first-rollout) took about ten hours on eight RTX PRO 6000s. Starting with a full 1,100 checkpoint, [training to 1,500 and scoring 500 trials](../../../../docs/workbench/cookbooks/cosmos3-wam-rtx-first-rollout.md#budget-for-the-continuation-and-evaluation) took another 7 hours 47 minutes on eight cards. Allow about 177 GB per full checkpoint. |
+| Did the policy fail, or did the infrastructure fail? | Check the error field and step count first. A valid 520-step timeout counts as a failed task. In [the drawer replays](../../../../docs/workbench/evidence/cosmos3-wam-rtx-libero-full500/cpu-replay.md), the robot placed the bowl inside but the drawer never registered closed in all 11 timeouts. |
+| What does the score tell me about my robot? | The score measures one policy on simulated initial states for ten tasks seen during training. A new robot needs its own camera mapping, timing checks, action units, coordinate frame, gripper direction, normalization and evaluation. |
+
+## Reserved B200s with Slurm
 
 This native Slurm recipe runs NVIDIA's **LIBERO-10 world action model (WAM)**
 post-training experiment. It trains the action and generation pathways together.
@@ -186,13 +230,69 @@ Run on the evaluation host with SSH and rsync 3 installed on both ends. Set `TRA
 ```bash
 export TORCH_COMPILE_DISABLE=1
 "$WAM_PYTHON" "$WAM_RECIPE/receive_model.py" --source-host "$TRAIN_SSH" \
-  --source-run "$TRAIN_RUN" --source-report-sha256 "$REPORT_SHA256" --run-dir "$EVAL_RUN"
+  --source-run "$TRAIN_RUN" --source-report-sha256 "$REPORT_SHA256" --run-dir "$EVAL_RUN" --step 2
 "$WAM_PYTHON" "$WAM_RECIPE/evaluate.py" --shared-root "$WAM_SHARED_ROOT" \
   --run-dir "$EVAL_RUN" --step 2 --source-training-report "$EVAL_RUN/native-training.json" --require-transfer-receipt \
   --workers 1 --trials 1 --envs 1 --seed 42 --output-dir "$EVAL_OUTPUT"
 ```
 
 This timing cohort runs the first initial state on each of ten LIBERO tasks. Reserve GPU 0 and loopback ports 8000 and 31000 for the sole server. Use `transfer.json` for model bytes, copy seconds and destination hashing. Use the evaluator's verification, server-readiness and rollout measurements separately. Size the longer job from the measured startup, warmup updates, save, reload, transfer and rollout. Steady-state throughput requires a longer run. The Slurm fleet reporter validates B200 hardware.
+
+## Train a long run from a saved checkpoint
+
+`recipe.py plan` binds the parent checkpoint, the sampling weight, the target
+step and the input hashes to the saved plan. It records `phase.checkpoint` and
+`phase.weight`. A 1,500-step continuation also binds the SHA-256 of the parent
+run's `run.json` and the parent checkpoint manifest. `run-local` executes the
+saved plan, so the flags used at plan time are the flags the trainer runs with.
+
+The start step comes from the parent checkpoint. A fresh run starts at 0, a
+continuation from `iter_000001000` starts at 1,000 and a continuation from
+`iter_000001100` starts at 1,100. `completed_optimizer_updates` in the report is
+the terminal step minus the start. Only weight 1 continues past 1,100. The 2x
+arm ends at 1,100, and planning rejects weight 2 for a 1,500-step run even when
+a checkpoint directory has a matching name.
+
+Follow the [three training stages](../../../../docs/workbench/cookbooks/cosmos3-wam-rtx-first-rollout.md#continue-to-a-long-run).
+A developer with a verified full 1x control can begin at stage 3. The launcher
+restores the optimizer, scheduler, trainer and model. The checkpoint has no
+data-loader cursor, so the seeded sample order restarts at an epoch boundary.
+An uninterrupted run can see a different sequence.
+
+Watch `ranks/<rank>.updates.jsonl` on each rank during training. For the final
+stage, expect a load at 1,100 and 400 consecutive finite losses through 1,500.
+Use a fresh directory after a failed launch. Only new runs with rank receipts
+can produce a long-run report with `checkpoint_report.py`.
+
+### Receive and score a reported checkpoint
+
+Use the [scoring commands](../../../../docs/workbench/cookbooks/cosmos3-wam-rtx-first-rollout.md#score-a-verified-checkpoint)
+with the trusted report digest for the chosen step. For a periodic save at
+500 in a completed 1,000-update run, qualify that checkpoint separately with
+`checkpoint_report.py --run-dir "$TRAIN_RUN" --step 500`.
+
+### Recount a score on CPU
+
+Run these commands from the repository root with Python 3.10 or later. Each
+CSV covers 500 trials. Expect 429 successes and 71 timeouts at update 1,000,
+then [465 successes and 35 timeouts at update 1,500](../../../../docs/workbench/evidence/cosmos3-wam-rtx-libero-1500/README.md).
+
+```bash
+python3 npa/workflows/workbench/cosmos3-wam-slurm/recount.py \
+  --csv docs/workbench/evidence/cosmos3-wam-rtx-libero-full500/trials.csv
+python3 npa/workflows/workbench/cosmos3-wam-slurm/recount.py \
+  --csv docs/workbench/evidence/cosmos3-wam-rtx-libero-1500/trials.csv
+```
+
+For your own 500 trials, keep `model-hashes.json` and the eight worker
+directories beside `quality.json`. The recount checks the saved manifest
+digest and every episode against the report. The receiver and evaluator
+verify the model files themselves. Missing or duplicate states, simulator
+errors and mismatched outcomes invalidate the evaluation. Choose a new output file.
+
+```bash
+python3 "$WAM_RECIPE/recount.py" --score-dir "$EVAL_OUTPUT" --output-csv trials.csv
+```
 
 ## Four-GPU experiment
 
@@ -223,7 +323,10 @@ receipt; the original capture is retained unchanged.
 | `prepare.py` | Pinned HF downloads, actual Parquet/camera checks, dataset hashes, DCP conversion |
 | `inspect_episode.py` | Check one local LeRobot window against the RTX two-camera and action contract on CPU |
 | `export_data_sample.py` | Native decoded camera/action window for the reproducible data-pipeline figure |
-| `recipe.py` / `train.toml.in` | Native TOML, batch arithmetic, Slurm launch, per-node completion evidence |
+| `recipe.py` / `train.toml.in` | Native TOML, batch arithmetic, parent binding, Slurm launch, per-node completion evidence |
+| `receive_model.py` | Source receipts, model-only transfer, per-file verification and checkpoint step selection |
+| `checkpoint_report.py` | Terminal checkpoint verification and training receipt for a long run |
+| `recount.py` | CPU recount from native worker summaries or a per-state CSV |
 | `distributed_preflight.py` | Rank/host placement and a real NCCL all-reduce before training |
 | `report.py` | Complete-checkpoint verification, timings, GPU-hours, and comparable-run speedup |
 | `scaling_report.py` | Three-repeat scaling summary, run variability and actual token-work comparison |
@@ -243,10 +346,16 @@ receipt; the original capture is retained unchanged.
 `recipe.py plan` requires `--shared-root`, `--run-dir`, `--name`, `--nodes`, and
 `--steps`. Optional `--samples-per-rank=64`, `--global-batch=2048`, `--seed=42`,
 and `--profile` control the documented experiment. A run name accepts letters,
-digits, underscores, and dashes. Reusing a run directory fails; silent restart
-or warm-start is not implemented. The trainer keeps its native checkpoint
-cadence of 500 and saves the final requested iteration even between cadence
-boundaries. Training seeds are fixed without claiming bitwise identity across
+digits, underscores, and dashes.
+`--launcher torchrun --hardware rtx-pro-6000 --gpus-per-node 8` selects
+the single-host RTX path. `--phase-weight` (1 or 2) and `--phase-checkpoint` are
+used together and bind a full training checkpoint. A continuation past 1,100
+also requires `--parent-run-sha256`, the SHA-256 of the parent run's
+`run.json`. The launcher rechecks the saved framework revision, input hashes,
+phase hashes and checkpoint before training starts. Reusing a run directory
+fails. Both 1,000 to 1,100 arms use a 100-update save interval. The control
+continuation from 1,100 to 1,500 uses a 500-update interval, so its only
+scheduled save is at 1,500. Training seeds are fixed without claiming bitwise identity across
 different distributed topologies.
 
 `prepare.py --shared-root PATH` must run in the pinned Linux training
@@ -577,7 +686,15 @@ npa/.venv/bin/python -m pytest \
   npa/tests/workflows/test_cosmos3_wam_slurm.py \
   npa/tests/workflows/test_cosmos3_wam_scaling_report.py \
   npa/tests/workflows/test_cosmos3_wam_worker.py \
-  npa/tests/workflows/test_cosmos3_wam_add_worker.py -q
+  npa/tests/workflows/test_cosmos3_wam_add_worker.py \
+  npa/tests/workflows/test_rtx_qualification.py \
+  npa/tests/workflows/test_rtx_handoff.py \
+  npa/tests/workflows/test_cosmos_closeout_episode.py \
+  npa/tests/workflows/test_cosmos_closeout_pairs.py \
+  npa/tests/workflows/test_rtx_resume.py \
+  npa/tests/workflows/test_rtx_long_handoff.py \
+  npa/tests/workflows/test_rtx_recount.py \
+  npa/tests/workflows/test_rtx_checkpoint_report.py -q
 ```
 
 The opt-in live test runs real one- and two-node jobs from a Slurm login. It
@@ -612,4 +729,15 @@ done
 
 Both arms run 100 additional optimizer updates. Across all ten tasks, a logical epoch at weight 1 visits each of the 94,250 eligible windows once. Weight 2 repeats the 5,930 windows whose 16 actions lie wholly inside a reviewed phase of the 70 labeled episodes. Both arms use the native episode shuffle. Each run snapshots its sampler and labels and checks their hashes before preflight and training. The checkpoint has no data-loader cursor, so both arms start the same seeded sampling epoch. [Paired evaluation and replay findings](../../../../docs/workbench/evidence/cosmos3-wam-rtx-libero-phase-sampler/README.md)
 
-The public RTX receiver and scorer support the update-2 qualification. Fresh RTX scoring at updates 500, 1,000, and 1,100 requires a separate procedure to produce and verify a receipt for the selected checkpoint. To check the published update-1,100 comparison on CPU, run the [paired report on the bundled episode records](../../../../docs/workbench/evidence/cosmos3-wam-rtx-libero-phase-sampler/README.md#reproduce-the-paired-comparison-on-cpu).
+Use `qualify.py` for the update-2 smoke test. For updates 500, 1,000, 1,100 and 1,500, produce a passing report for the selected step with `checkpoint_report.py` as described in [Train a long run from a saved checkpoint](#train-a-long-run-from-a-saved-checkpoint). To check the published update-1,100 comparison on CPU, run the [paired report on the bundled episode records](../../../../docs/workbench/evidence/cosmos3-wam-rtx-libero-phase-sampler/README.md#reproduce-the-paired-comparison-on-cpu).
+
+## Self-check before handing off
+
+Before you hand this route to someone else, record these facts from your own
+run. The [cookbook self-check](../../../../docs/workbench/cookbooks/cosmos3-wam-rtx-first-rollout.md#self-check-before-handing-off)
+lists the same records on the scoring host.
+
+- The checkout revision from `git rev-parse HEAD` and the revisions in `sources.json`.
+- A passing `qualification/qualification.json` for the two-update smoke, with its `source_training_report_sha256`.
+- Ten rows from the scored run, one per task, each with the initial state, success flag and step count.
+- One `window.json` from `inspect_episode.py` with the 17 state timestamps and 16 actions you compared with your controller log.

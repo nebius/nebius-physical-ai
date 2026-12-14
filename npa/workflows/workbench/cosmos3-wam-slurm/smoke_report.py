@@ -70,14 +70,14 @@ def _trainer_ranks(run, count, run_sha256):
     return records
 
 
-def _fixed_batch(settings, job):
+def _fixed_batch(settings, job, steps=2):
     import yaml
 
     planned = {
         "nodes": 1,
         "gpus": 8,
         "gpus_per_node": 8,
-        "steps": 2,
+        "steps": steps,
         "samples_per_rank": 64,
         "gradient_accumulation": 4,
         "global_batch": 2048,
@@ -89,7 +89,7 @@ def _fixed_batch(settings, job):
     fields = {
         "dataloader_train.max_samples_per_batch": 64,
         "trainer.grad_accum_iter": 4,
-        "trainer.max_iter": 2,
+        "trainer.max_iter": steps,
         "model.config.parallelism.data_parallel_shard_degree": 8,
         "model.config.parallelism.data_parallel_replicate_degree": 1,
         "model.config.parallelism.context_parallel_shard_degree": 1,
