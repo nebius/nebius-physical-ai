@@ -43,6 +43,12 @@ stress slice. The CPU rehearsal also lacked Object Storage recovery evidence.
 
 ## Choose the native NPA workflow
 
+For the current native warehouse MP4 capture, follow the
+[tested direct-CLI procedure](antioch-native-capture.md). It uses Antioch
+`0.5.748` with a private schema-6 project copy. The Workbench adapter below
+still pins `0.4.289`; Antioch rejected that pin during the December 14 preflight.
+The direct capture does not upgrade the adapter or implement shelf picking.
+
 Any NPA user with the required Antioch permissions can use their own account
 from their own client. There is no dependency on a particular development host.
 GPU training additionally requires an owned allocation, writable storage and

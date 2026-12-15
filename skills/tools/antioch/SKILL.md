@@ -13,7 +13,22 @@ The live OpenPI pickup runs pretrained-policy inference. The separate
 `antioch-offline-policy-train.yaml` collects a completed dataset before ACT
 training; "offline" describes the learning input, not provider connectivity.
 
-## Before spending
+## Native warehouse camera recording
+
+For a current camera-only MP4, follow the
+[direct-CLI capture guide](../../../docs/workbench/cookbooks/antioch-native-capture.md).
+The verified route uses CLI/engine `0.5.748`, a private schema-6 project copy,
+the NPA credential-aware operator wrapper and native artifact downloads. It
+does not require S3 or a deployed Workbench adapter. Keep credentials, auth
+output, tools and receipts outside the project/build context; persist invocation
+IDs before submission and verify session ownership before cleanup.
+
+This route records Spot locomotion, not shelf picking. It does not upgrade the
+adapter's `0.4.289` pin or the separate XR1 runtime. The provider rejected the
+adapter pin during the December 14 preflight; do not bypass that refusal or
+silently substitute the native CLI in the adapter.
+
+## Before adapter spending
 
 1. Run `npa workbench health preflight --checks s3 --json`.
 2. Explicitly set `NPA_ANTIOCH_ACCEPT_TERMS=YES`, then run

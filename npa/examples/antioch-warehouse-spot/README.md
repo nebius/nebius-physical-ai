@@ -1,5 +1,12 @@
 # Spot warehouse patrol through Workbench
 
+For the December 15 verified capture with Antioch CLI `0.5.748`, use the
+[direct-CLI capture guide](../../../docs/workbench/cookbooks/antioch-native-capture.md).
+That procedure adapts a private project copy to schema 6 and the matching engine.
+The Workbench/S3 procedure below retains the adapter's `0.4.289` pin, which the
+current provider rejected during preflight. Do not bypass a failed health check
+or assume that changing the project engine upgrades the adapter CLI.
+
 This Antioch project records a Boston Dynamics Spot model walking through the
 native Isaac Sim warehouse. A pretrained flat-terrain locomotion policy drives
 the joints from a scripted velocity command. A native RTX camera follows the
