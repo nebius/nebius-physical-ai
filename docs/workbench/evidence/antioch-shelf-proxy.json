@@ -1,0 +1,326 @@
+{
+  "schema": "npa.antioch.shelf_proxy.evidence.v1",
+  "status": "completed_candidate_rejected",
+  "scope": "Historical standalone synthetic numeric calibration fixture; not a native NPA simulation or robot benchmark",
+  "dataset_rows": {
+    "train": 7200,
+    "validation": 800,
+    "test": 2000,
+    "stress": 1000
+  },
+  "group_holdouts": [
+    "site",
+    "sku_family",
+    "source_episode"
+  ],
+  "thresholds": {
+    "overall_success_min": 0.9,
+    "slice_success_min": 0.8,
+    "slice_min_cases": 20,
+    "clearance_violation_max": 0.01,
+    "non_regression_margin": 0.02,
+    "tcp_error_max_m": 0.02,
+    "jaw_error_max_m": 0.01,
+    "object_store_recovery_required": true
+  },
+  "trials": [
+    {
+      "date": "2026-12-05",
+      "device": "cuda",
+      "gpu": "NVIDIA B200",
+      "epochs": 80,
+      "optimizer_steps": 1200,
+      "seed": 17,
+      "resumed_from_epoch": 8,
+      "summary_sha256": "1d9e0933841c97535a9550fdf24691fbeb055f4732f9471ab6c14a815554c307",
+      "metrics": {
+        "validation": {
+          "cases": 800,
+          "success_proxy": 1.0,
+          "baseline_success_proxy": 0.83875,
+          "clearance_violation_rate": 0.0,
+          "tcp_rmse_m": 0.0034892221172244165,
+          "jaw_mae_m": 0.0007823938217238246,
+          "slices": {
+            "deformable/low": {
+              "cases": 59,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.7457627118644068
+            },
+            "deformable/normal": {
+              "cases": 218,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.944954128440367
+            },
+            "reflective/low": {
+              "cases": 56,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.2857142857142857
+            },
+            "reflective/normal": {
+              "cases": 217,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.728110599078341
+            },
+            "rigid/low": {
+              "cases": 51,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.9411764705882353
+            },
+            "rigid/normal": {
+              "cases": 199,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 1.0
+            }
+          }
+        },
+        "test": {
+          "cases": 2000,
+          "success_proxy": 1.0,
+          "baseline_success_proxy": 0.8445,
+          "clearance_violation_rate": 0.0,
+          "tcp_rmse_m": 0.003520944236124173,
+          "jaw_mae_m": 0.0008002634859108485,
+          "slices": {
+            "deformable/low": {
+              "cases": 135,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.7037037037037037
+            },
+            "deformable/normal": {
+              "cases": 495,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.9777777777777777
+            },
+            "reflective/low": {
+              "cases": 151,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.3509933774834437
+            },
+            "reflective/normal": {
+              "cases": 524,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.6965648854961832
+            },
+            "rigid/low": {
+              "cases": 143,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.993006993006993
+            },
+            "rigid/normal": {
+              "cases": 552,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.9963768115942029
+            }
+          }
+        },
+        "stress": {
+          "cases": 1000,
+          "success_proxy": 0.733,
+          "baseline_success_proxy": 0.275,
+          "clearance_violation_rate": 0.006,
+          "tcp_rmse_m": 0.009935807095994604,
+          "jaw_mae_m": 0.0008327312840310046,
+          "slices": {
+            "deformable/low": {
+              "cases": 316,
+              "success_proxy": 0.7436708860759493,
+              "baseline_success_proxy": 0.27848101265822783
+            },
+            "reflective/low": {
+              "cases": 330,
+              "success_proxy": 0.7424242424242424,
+              "baseline_success_proxy": 0.11818181818181818
+            },
+            "rigid/low": {
+              "cases": 354,
+              "success_proxy": 0.7146892655367232,
+              "baseline_success_proxy": 0.4180790960451977
+            }
+          }
+        }
+      },
+      "state_equivalence_checks": {
+        "model": true,
+        "optimizer": true,
+        "rng_cpu": true,
+        "rng_cuda": true,
+        "epoch": true,
+        "steps": true,
+        "best_weights": true,
+        "best_epoch": true,
+        "object_store_roundtrip": true,
+        "actually_resumed": true
+      },
+      "object_store_roundtrip": true,
+      "checkpoint_sha256": "db1819db33d0db782d28e4160b55e7dec5dd7f3336d0710e893b3ee72beef851",
+      "proxy_gate_passed": false,
+      "failed_checks": [
+        "stress.success",
+        "stress.worst_slice"
+      ],
+      "robot_deployment_eligible": false
+    },
+    {
+      "date": "2026-12-12",
+      "device": "cpu",
+      "gpu": null,
+      "epochs": 80,
+      "optimizer_steps": 1200,
+      "seed": 17,
+      "resumed_from_epoch": 8,
+      "summary_sha256": "5cb051171cf2bd3443deefb12cf0eb17d3c66dbd90de04b2baa5046e48762888",
+      "metrics": {
+        "validation": {
+          "cases": 800,
+          "success_proxy": 1.0,
+          "baseline_success_proxy": 0.83875,
+          "clearance_violation_rate": 0.0,
+          "tcp_rmse_m": 0.0034857104807701576,
+          "jaw_mae_m": 0.0007772002328524001,
+          "slices": {
+            "deformable/low": {
+              "cases": 59,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.7457627118644068
+            },
+            "deformable/normal": {
+              "cases": 218,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.944954128440367
+            },
+            "reflective/low": {
+              "cases": 56,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.2857142857142857
+            },
+            "reflective/normal": {
+              "cases": 217,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.728110599078341
+            },
+            "rigid/low": {
+              "cases": 51,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.9411764705882353
+            },
+            "rigid/normal": {
+              "cases": 199,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 1.0
+            }
+          }
+        },
+        "test": {
+          "cases": 2000,
+          "success_proxy": 1.0,
+          "baseline_success_proxy": 0.8445,
+          "clearance_violation_rate": 0.0,
+          "tcp_rmse_m": 0.0035240034113916377,
+          "jaw_mae_m": 0.0007943579154637415,
+          "slices": {
+            "deformable/low": {
+              "cases": 135,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.7037037037037037
+            },
+            "deformable/normal": {
+              "cases": 495,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.9777777777777777
+            },
+            "reflective/low": {
+              "cases": 151,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.3509933774834437
+            },
+            "reflective/normal": {
+              "cases": 524,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.6965648854961832
+            },
+            "rigid/low": {
+              "cases": 143,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.993006993006993
+            },
+            "rigid/normal": {
+              "cases": 552,
+              "success_proxy": 1.0,
+              "baseline_success_proxy": 0.9963768115942029
+            }
+          }
+        },
+        "stress": {
+          "cases": 1000,
+          "success_proxy": 0.734,
+          "baseline_success_proxy": 0.275,
+          "clearance_violation_rate": 0.006,
+          "tcp_rmse_m": 0.009937475105719467,
+          "jaw_mae_m": 0.0008105856532038022,
+          "slices": {
+            "deformable/low": {
+              "cases": 316,
+              "success_proxy": 0.7436708860759493,
+              "baseline_success_proxy": 0.27848101265822783
+            },
+            "reflective/low": {
+              "cases": 330,
+              "success_proxy": 0.7424242424242424,
+              "baseline_success_proxy": 0.11818181818181818
+            },
+            "rigid/low": {
+              "cases": 354,
+              "success_proxy": 0.7175141242937854,
+              "baseline_success_proxy": 0.4180790960451977
+            }
+          }
+        }
+      },
+      "state_equivalence_checks": {
+        "model": true,
+        "optimizer": true,
+        "rng_cpu": true,
+        "rng_cuda": true,
+        "epoch": true,
+        "steps": true,
+        "best_weights": true,
+        "best_epoch": true,
+        "actually_resumed": true
+      },
+      "object_store_roundtrip": false,
+      "checkpoint_sha256": "8a6023ab4134efe552fdf531df7027ca6d250608e33e97c17d3711d332e47ba3",
+      "proxy_gate_passed": false,
+      "failed_checks": [
+        "stress.success",
+        "stress.worst_slice",
+        "checkpoint_roundtrip_and_resume"
+      ],
+      "robot_deployment_eligible": false
+    }
+  ],
+  "portable_rehearsal": {
+    "contract_checks_passed": 11,
+    "hosted_data_workflow": "succeeded",
+    "hosted_review_workflow": "succeeded",
+    "second_user_sign_in_tested": false,
+    "fresh_gpu_trial_performed": false
+  },
+  "visualization": {
+    "kind": "numeric_geometry_reconstruction",
+    "all_stress_cases_plotted": 1000,
+    "cpu_reinference_reproduced_gpu_success_rates": true,
+    "camera_footage": false,
+    "physics_simulation": false
+  },
+  "unexecuted": [
+    "real_episode_ingest",
+    "isaac_contacts",
+    "cosmos_renders",
+    "robot_policy_training",
+    "vlm_rubric",
+    "robot_test",
+    "distributed_recovery"
+  ],
+  "next_step": "Fresh development coverage and independent promotion holdout; native NPA trial requires separate qualified inputs and owned resources."
+}
