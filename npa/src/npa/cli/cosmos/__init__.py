@@ -1580,7 +1580,7 @@ def _deploy_serverless_endpoint(
             "in ~/.npa/config.yaml or pass --project-id."
         )
     if not platform or not preset:
-        _validate_gpu_selection(platform, preset)
+        _fail("Select serverless compute with --gpu h200 or --cpu cpu-d3/16vcpu-64gb.")
 
     endpoint_name = _serverless_endpoint_name(proj_alias, wb_name)
     image_ref = image or container_image_for_tool("cosmos")
@@ -2003,14 +2003,22 @@ def cleanup_partial_cmd(
 def deploy_cmd(
     gpu_type: str = typer.Option("", "--gpu-type", help="Nebius GPU platform."),
     gpu_preset: str = typer.Option("", "--gpu-preset", help="Nebius GPU preset."),
+    gpu: str = typer.Option(
+        "", "--gpu", help="Serverless GPU alias (e.g. h200) or gpu-platform/preset."
+    ),
+    cpu: str = typer.Option(
+        "", "--cpu", help="Serverless CPU shape, e.g. cpu-d3/16vcpu-64gb."
+    ),
     platform: str = typer.Option(
         "",
         "--platform",
+        hidden=True,
         help="Serverless compute platform. Defaults to --gpu-type for serverless deploys.",
     ),
     preset: str = typer.Option(
         "",
         "--preset",
+        hidden=True,
         help="Serverless compute preset. Defaults to --gpu-preset for serverless deploys.",
     ),
     image: str = typer.Option(
@@ -2163,6 +2171,23 @@ def deploy_cmd(
     _ensure_basic_backend(backend)
     byovm = is_byovm_runtime(runtime)
     serverless = is_serverless_runtime(runtime)
+    if gpu or cpu:
+        if not serverless:
+            _fail("--gpu and --cpu require --runtime serverless.")
+        if gpu and cpu:
+            _fail("Choose either --gpu or --cpu.")
+        if platform or preset or gpu_type or gpu_preset:
+            _fail("Specify the compute shape with a single selector.")
+        if gpu and "/" not in gpu:
+            try:
+                platform, preset, _ = resolve_gpu_platform(gpu)
+            except ValueError as exc:
+                _fail(str(exc))
+        else:
+            platform, _, preset = (gpu or cpu).partition("/")
+            kind = "gpu" if gpu else "cpu"
+            if not platform.startswith(f"{kind}-") or not preset or "/" in preset:
+                _fail(f"Use --{kind} {kind}-platform/preset.")
     if not destroy and not byovm and not serverless:
         _validate_gpu_selection(gpu_type, gpu_preset)
 

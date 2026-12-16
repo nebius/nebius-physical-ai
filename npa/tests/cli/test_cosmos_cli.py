@@ -1376,7 +1376,16 @@ def test_cosmos_deploy_runtime_container_starts_image(tmp_path: Path, mocker) ->
     )
 
 
-def test_cosmos_deploy_serverless_creates_endpoint_and_persists_config(mocker) -> None:
+@pytest.mark.parametrize(
+    ("selection", "platform", "preset"),
+    [
+        (["--gpu", "h200"], "gpu-h200-sxm", "1gpu-16vcpu-200gb"),
+        (["--cpu", "cpu-d3/16vcpu-64gb"], "cpu-d3", "16vcpu-64gb"),
+    ],
+)
+def test_cosmos_deploy_serverless_creates_endpoint_and_persists_config(
+    mocker, selection, platform, preset
+) -> None:
     client = mocker.MagicMock()
     client.create_endpoint.return_value = EndpointInfo(
         id="endpoint-1",
@@ -1415,10 +1424,7 @@ def test_cosmos_deploy_serverless_creates_endpoint_and_persists_config(mocker) -
             "serverless",
             "--image",
             "registry/cosmos:cuda12",
-            "--platform",
-            "gpu-h200-sxm",
-            "--preset",
-            "1gpu-16vcpu-200gb",
+            *selection,
             "--container-port",
             "8080",
             "--subnet-id",
@@ -1435,8 +1441,8 @@ def test_cosmos_deploy_serverless_creates_endpoint_and_persists_config(mocker) -
     assert spec.name == "npa-cosmos-proj-cosmos"
     assert spec.project_id == "project-1"
     assert spec.image == "registry/cosmos:cuda12"
-    assert spec.platform == "gpu-h200-sxm"
-    assert spec.preset == "1gpu-16vcpu-200gb"
+    assert spec.platform == platform
+    assert spec.preset == preset
     assert spec.container_ports == [8080]
     assert spec.subnet_id == "vpcsubnet-1"
     assert spec.env["COSMOS_MODEL_ID"] == "nvidia/Cosmos-1.0-Diffusion-7B-Text2World"

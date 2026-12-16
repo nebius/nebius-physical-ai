@@ -394,6 +394,10 @@ Extra tools required by specific commands:
   Use `--sample-indices`, `--seeds`, and `--diffusion-steps` for a baseline,
   or `--input-path` and `--minimum-ade` to refine a completed S3 report.
 - `nebius` CLI for Serverless AI Endpoint deploys and managed Nebius deploy commands
+  For `npa workbench cosmos deploy --runtime serverless`, choose a GPU alias
+  such as `--gpu h200`, an exact GPU shape such as
+  `--gpu gpu-h200-sxm/8gpu-128vcpu-1600gb`, or a CPU shape such as
+  `--cpu cpu-d3/16vcpu-64gb` for a CPU-compatible image.
 - `terraform` for VM and container workbench deploys
 - `ffmpeg` for `npa adapter convert`
 - `ffmpeg` and Chrome/Chromium for `npa convert lerobot-to-mp4 --renderer rerun`
