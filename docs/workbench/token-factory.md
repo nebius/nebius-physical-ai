@@ -19,6 +19,10 @@ with separate rejection and provenance artifacts.
 The public defaults were migrated after the August 2026 model retirements. See
 [the verification report](token-factory-deprecation-verification.md) for exact
 IDs, observed provider differences, explicit override behavior, and vendor terms.
+For measured on-demand behavior of every reachable model — latency, throughput
+against the advertised rate, concurrency, structured output, tool calling,
+vision, long context, and cost per unit of work — see
+[the on-demand model audit](token-factory-on-demand-audit.md).
 
 ## Configure and verify the key
 

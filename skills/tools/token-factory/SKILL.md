@@ -335,6 +335,18 @@ plan an earlier stage wrote rather than a hardcoded string.
 - **Model availability is per-key.** Confirm with `models` before pinning a name
   in a spec; a spec that names an unavailable model fails at run time, not at
   validation.
+- **A model outside the five profiled IDs needs its thinking behavior measured
+  before you pin it.** `docs/workbench/token-factory-on-demand-audit.md` measured
+  all 24 reachable models on 2026-12-18: on-demand serving was healthy
+  (555/555 text requests answered, sub-second median time to first token, 150
+  parallel requests with no rate limiting), but reasoning spend decided
+  usability and cost. The generic `enable_thinking=false` is honored by some
+  models, silently ignored by others, and actively corrupts `zai-org/GLM-5.4`
+  output. Every model returned schema-valid JSON once the allowance covered its
+  reasoning, and the same three-field verdict ranged from $0.01 to $4.45 per
+  thousand across models. That audit also records a broken image path on
+  `meta-models/muse-spark-open` and double-encoded tool arguments on
+  `NousResearch/Hermes-4-405B`.
 - **`--max-images` and `--max-prompts` are cost controls, not correctness knobs.**
   Defaults are 50 images and unlimited prompts. Always bound the first run.
 - **`--dry-run` still calls the model.** It skips writing the artifact, so it is
