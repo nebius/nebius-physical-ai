@@ -472,6 +472,147 @@ def test_real_materialized_view_and_checkpoint_preserve_category_identity(tmp_pa
     assert loaded["num_classes"] == 6
 
 
+def _write_numbered_view(uri: str, name: str, row_ids: range) -> None:
+    """Write a view whose row N has an N-pixel-wide image and category N."""
+    import io
+    import lancedb
+    import pyarrow as pa
+    from PIL import Image
+
+    rows = []
+    for row_id in row_ids:
+        image = io.BytesIO()
+        Image.new("RGB", (row_id, 4)).save(image, format="PNG")
+        rows.append(
+            {
+                "image_bytes": image.getvalue(),
+                "ann_bboxes": [[0.0, 0.0, 1.0, 1.0]],
+                "ann_categories": [row_id],
+                "split": "even" if row_id % 2 == 0 else "odd",
+            }
+        )
+    lancedb.connect(uri).create_table(
+        name, data=pa.Table.from_pylist(rows), mode="overwrite"
+    )
+
+
+def _loaded_row_ids(batches) -> list[int]:
+    """Return row ids in loading order, checking each image against its label."""
+    row_ids = []
+    for images, targets in batches:
+        for image, target in zip(images, targets, strict=True):
+            assert target["labels"].tolist() == [image.shape[2]]
+            row_ids.append(image.shape[2])
+    return row_ids
+
+
+def test_lance_loader_reads_each_batch_on_demand(tmp_path, monkeypatch):
+    import torch
+    from npa.workbench.detection_training import dataloader
+
+    uri = str(tmp_path / "lance")
+    _write_numbered_view(uri, "view", range(1, 21))
+    requested_batches = []
+    original_fetch = dataloader.LanceViewRows.fetch
+
+    def record_fetch(rows, indices):
+        requested_batches.append(list(indices))
+        return original_fetch(rows, indices)
+
+    monkeypatch.setattr(dataloader.LanceViewRows, "fetch", record_fetch)
+    torch.manual_seed(0)
+    loader = dataloader.make_dataloader(lance_uri=uri, view="view", batch_size=8)
+    assert requested_batches == []
+
+    first_epoch = _loaded_row_ids(loader)
+    assert sorted(len(batch) for batch in requested_batches) == [4, 8, 8]
+    assert sorted(first_epoch) == sorted(
+        index + 1 for batch in requested_batches for index in batch
+    )
+    second_epoch = _loaded_row_ids(loader)
+    assert first_epoch != second_epoch
+    assert sorted(first_epoch) == sorted(second_epoch) == list(range(1, 21))
+
+
+def test_lance_loader_prefetch_is_bounded_and_reports_read_errors(
+    tmp_path, monkeypatch
+):
+    from npa.workbench.detection_training import dataloader
+
+    uri = str(tmp_path / "lance")
+    _write_numbered_view(uri, "view", range(1, 21))
+    loader = dataloader.make_dataloader(
+        lance_uri=uri, view="view", batch_size=1, shuffle=False
+    )
+    requested_rows = []
+    original_fetch = dataloader.LanceViewRows.fetch
+
+    def fail_on_sixth_row(rows, indices):
+        requested_rows.extend(indices)
+        if indices == [5]:
+            raise dataloader.DetectionDatasetError("storage is unavailable")
+        return original_fetch(rows, indices)
+
+    monkeypatch.setattr(dataloader.LanceViewRows, "fetch", fail_on_sixth_row)
+    batches = iter(loader)
+    assert _loaded_row_ids([next(batches)]) == [1]
+    batches.close()
+    assert len(requested_rows) <= dataloader.PREFETCH_BATCHES + 1
+
+    with pytest.raises(dataloader.DetectionDatasetError, match="unavailable"):
+        list(loader)
+
+
+def test_lance_loader_applies_filter_and_limit(tmp_path):
+    from npa.workbench.detection_training.dataloader import make_dataloader
+
+    uri = str(tmp_path / "lance")
+    _write_numbered_view(uri, "view", range(1, 21))
+
+    def load(**options):
+        return _loaded_row_ids(
+            make_dataloader(
+                lance_uri=uri, view="view", batch_size=3, shuffle=False, **options
+            )
+        )
+
+    assert load() == list(range(1, 21))
+    assert load(filter_sql="split = 'even'") == list(range(2, 21, 2))
+    assert load(filter_sql="split = 'even'", limit=4) == [2, 4, 6, 8]
+    assert load(limit=5) == [1, 2, 3, 4, 5]
+    assert load(limit=500) == list(range(1, 21))
+
+
+def test_lance_loader_keeps_its_snapshot_when_the_view_is_refreshed(tmp_path):
+    from npa.workbench.detection_training.dataloader import LanceDetectionDataset
+
+    uri = str(tmp_path / "lance")
+    _write_numbered_view(uri, "view", range(1, 11))
+    dataset = LanceDetectionDataset(lance_uri=uri, view="view")
+    _write_numbered_view(uri, "view", range(51, 54))
+
+    assert len(dataset) == 10
+    assert dataset[-1][1]["labels"].tolist() == [10]
+    assert [target["labels"].item() for _, target in dataset] == list(range(1, 11))
+
+
+def test_lance_loader_rejects_empty_and_incomplete_views(tmp_path):
+    import lancedb
+    from npa.workbench.detection_training.dataloader import (
+        DetectionDatasetError,
+        LanceDetectionDataset,
+    )
+
+    uri = str(tmp_path / "lance")
+    _write_numbered_view(uri, "view", range(1, 3))
+    lancedb.connect(uri).create_table("incomplete", data=[{"image_bytes": b"x"}])
+
+    with pytest.raises(DetectionDatasetError, match="detection dataset is empty"):
+        LanceDetectionDataset(lance_uri=uri, view="view", filter_sql="split = 'none'")
+    with pytest.raises(DetectionDatasetError, match="ann_bboxes, ann_categories"):
+        LanceDetectionDataset(lance_uri=uri, view="incomplete")
+
+
 def test_service_storage_scope_rejects_symlink_escape_and_foreign_input(
     tmp_path, monkeypatch
 ):

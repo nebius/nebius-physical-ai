@@ -129,6 +129,10 @@ and evaluates each against its validation view.
 - **`--service` needs both a reachable `--endpoint` and the token variable set.**
   A missing token presents as an auth failure from the endpoint, not as a CLI
   validation error.
+- **The view is read during training, not only at startup.** The loader reads
+  images one batch at a time from the view version it opened, so storage access
+  and credentials must last for the whole run. Refreshing the view mid-run is
+  safe; deleting it or cleaning up old versions is not.
 - **Refresh the view after the underlying table changes.** `refresh-mv` is not
   automatic, and training a stale view silently trains on old rows.
 
