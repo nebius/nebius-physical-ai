@@ -7,6 +7,14 @@ a versioned heading when a release is cut.
 
 ## Unreleased
 
+### Detection training reads images per batch
+
+- The detection-training loader reads images and annotations from the LanceDB
+  view one batch at a time instead of loading the whole view into memory before
+  the first step. Samples, labels and shuffling are unchanged.
+- The view's storage must stay readable, with valid credentials, for the whole
+  run. A refresh during training does not change the rows that the run reads.
+
 ### Provider-reported VLM observable support
 
 - Require every real hosted or self-hosted scalar VLM verdict to return a
