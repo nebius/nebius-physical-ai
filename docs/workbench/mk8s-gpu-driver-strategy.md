@@ -54,6 +54,93 @@ defaults:
   allow_unsafe_nvswitch_operator: false
 ```
 
+## Driver-version compatibility trials
+
+A workload's minimum driver requirement does not qualify a newer branch for
+every tool on the node. NVIDIA's [OptiX 9.1 download requirements](https://developer.nvidia.com/designworks/optix/download)
+require R590 or newer. A successful CUDA or GLX/EGL/Vulkan health check alone
+does not prove that the workload actually rendered through OptiX.
+
+Driver selection has three different owners in NPA:
+
+- Managed-image nodes receive their driver through the provider's selected
+  image/preset. `managed_driver_preset` is not an arbitrary NVIDIA version.
+- The ordinary `rtx-rendering` profile uses the marketplace GPU Operator. Its
+  exact platform/preset override does not select a driver version.
+- The custom-driver/MIG path supplies the repository's component pins, including
+  `GPU_DRIVER_VERSION` in `npa/src/npa/cluster_backends/mig.py`. The direct Terraform
+  wrapper's `gpu_driver_version` variable also targets this custom-driver path;
+  changing it does not change the ordinary marketplace profile. In particular,
+  `TF_VAR_gpu_driver_version` does not select a new version on that profile.
+
+Inspect the actual node and its owning image, release, driver resources, and
+private Terraform inputs before deciding where to make an upgrade. An
+out-of-band driver replacement may be reconciled away by its owner or lost on
+node replacement. Do not change shared MIG pins merely to trial an OptiX
+workload on an independent RTX node. NPA currently exposes no per-node driver
+canary operation; `cluster up` is a provisioning/apply path, not that operation.
+
+Use this acceptance sequence for a proposed R580-to-R595 trial:
+
+1. Allocate a task-owned RTX PRO 6000 environment. Match the intended GPU
+   edition, operating system, kernel, container runtime, driver delivery method,
+   and workload image. A single-GPU test is preliminary evidence for an
+   eight-GPU node; it does not establish full-node or multi-node compatibility.
+2. Verify the exact candidate and rollback artifacts are retrievable from the
+   registry used by that delivery method. A public NVIDIA image being available
+   does not establish its presence in a private mirror or Nebius support for
+   the version. Record immutable image digests and package versions privately.
+3. Capture the R580 baseline: driver version on every visible GPU, CUDA
+   vectorAdd, GLX/EGL/Vulkan readiness, and the customer's actual rendering
+   workload. Pin the application, MuJoCo Warp, Warp, OptiX bindings, and assets
+   so the candidate test changes only the driver. Record the OptiX 9.1 ABI
+   rejection on R580 as an expected negative control, rather than a failing
+   CUDA/graphics baseline or an OptiX success through fallback.
+4. Put the control in a separate cluster, or under a separately owned driver
+   resource with verified, non-overlapping node selectors. The ordinary NPA
+   RTX profile selects by platform and preset, so identical nodes in its one
+   release are not independent driver arms. Neither `OnDelete` nor a taint
+   isolates driver versions when a control pod is later recreated.
+   Before an approved node disruption, inspect pods in **all namespaces** and
+   host GPU processes. Confirm the maintenance window and a named engineer who
+   can restore the baseline. Cordon the candidate during driver replacement;
+   restore its prior scheduling state only after its GPU stack is ready.
+   Keep the test cluster dedicated and explicitly target test workloads;
+   exclude jobs spanning the two driver versions. If a dedicated `NoSchedule`
+   trial taint is also needed, verify replacement operator DaemonSets and test
+   pods tolerate it before using it. Reusing `nvidia.com/gpu:NoSchedule` does
+   not isolate the trial from other GPU workloads that already tolerate it.
+   The built-in NPA health pods bind directly with `spec.nodeName`, bypassing
+   scheduler `NoSchedule` checks; their success does not prove that scheduled
+   test workloads or replacement driver pods tolerate a custom taint. Do not
+   use `NoExecute` to isolate a driver trial or treat a label alone as
+   scheduling isolation.
+5. Install the exact candidate through its owning delivery method. A marketplace
+   driver DaemonSet may use `OnDelete`, leaving the old driver pod running after
+   a successful release update. Follow the [Fleet maintenance guidance](../../skills/tools/fleet/SKILL.md)
+   for stale driver pods; replacing one is disruptive maintenance. After the
+   required GPU-stack restart or reboot, confirm the loaded version on every
+   GPU and repeat the same health and workload checks. The existing health gate
+   does not assert an expected candidate version. For MuJoCo Warp, request
+   OptiX explicitly, verify that the active backend is OptiX, and retain actual
+   rendered frames and native logs. A fallback to the Warp backend is a failed
+   OptiX test even if rendering completes. An NPA MJLab `eval --video` result
+   alone is not proof of the MuJoCo Warp OptiX backend.
+6. Exercise the customer's Isaac Sim/Isaac Lab versions when used, including
+   rendering or camera observations. A headless physics-only pass does not
+   establish RTX rendering compatibility. Record untested tools as unverified.
+7. Restore R580 through the same owner, restart as required, and repeat the
+   baseline checks. Verify the intended declarative pin and replacement-node
+   behavior before concluding rollback is reproducible. Retain full-node
+   qualification as a separate gate when the initial test used one GPU.
+
+Keep the evidence outside Git, including exact infrastructure identities, logs,
+image digests, source revisions, rendered artifacts, and pass/fail results for
+each phase. Promote only the narrowly qualified configuration after review;
+passing an experiment does not establish an official support commitment.
+If allocation, access, or a prerequisite fails, report the test as blocked and
+leave the existing driver defaults in place.
+
 ## RTX rendering workload profile
 
 RTX rendering is the deliberate exception to the managed-image default. Use the
