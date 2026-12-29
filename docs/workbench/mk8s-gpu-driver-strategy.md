@@ -61,6 +61,15 @@ every tool on the node. NVIDIA's [OptiX 9.1 download requirements](https://devel
 require R590 or newer. A successful CUDA or GLX/EGL/Vulkan health check alone
 does not prove that the workload actually rendered through OptiX.
 
+The current NPA MJLab image locks MuJoCo Warp 3.11.0 and does not include the
+OptiX extra. That upstream version has no OptiX backend; upgrading its host
+driver alone cannot enable this feature. Run the same separately pinned,
+OptiX-capable application runtime in both driver arms: Warp rendering as the
+R580 baseline, OptiX rejection as the expected negative control, and both
+backends on the candidate driver. Qualify that combination before proposing
+any NPA image or dependency update. Keep its results separate from the
+existing MJLab image's acceptance evidence.
+
 Driver selection has three different owners in NPA:
 
 - Managed-image nodes receive their driver through the provider's selected
