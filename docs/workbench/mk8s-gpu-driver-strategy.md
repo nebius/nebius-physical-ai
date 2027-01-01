@@ -143,12 +143,68 @@ Use this acceptance sequence for a proposed R580-to-R595 trial:
    behavior before concluding rollback is reproducible. Retain full-node
    qualification as a separate gate when the initial test used one GPU.
 
+For a native APT trial, a successful solver simulation is not proof that the
+package transition will complete. The R595 package names differ from R580;
+in a standalone trial, `libnvidia-cfg1` collided with a file still owned by
+`libnvidia-cfg1-580` despite a successful APT simulation. Retain a complete,
+verified package bundle for the candidate and rollback, inspect the obsolete
+package's dependants, and validate the plan again after staging the transition.
+Before rebooting, require a clean package audit, exact installed component
+versions, and the intended open module version resolved for the next boot's
+kernel. If the initramfs contains NVIDIA modules, require those to match too.
+After rebooting, confirm the loaded module version. A forced
+file overwrite is not evidence of a coherent driver installation. This host
+package procedure does not qualify the managed-image or GPU Operator path.
+
 Keep the evidence outside Git, including exact infrastructure identities, logs,
 image digests, source revisions, rendered artifacts, and pass/fail results for
 each phase. Promote only the narrowly qualified configuration after review;
 passing an experiment does not establish an official support commitment.
 If allocation, access, or a prerequisite fails, report the test as blocked and
 leave the existing driver defaults in place.
+
+### Standalone R595 experiment
+
+A January 2027 standalone native-APT experiment exercised one eight-GPU
+RTX PRO 6000 Blackwell Server Edition node with Ubuntu 24.04 and an NVIDIA
+6.11 kernel. It compared R580.173.02 with R595.112.13 using the same frozen
+MuJoCo Warp 4.2.0 development source, MuJoCo core 4.2.1 development build,
+Warp 1.20.1, warp-optix 0.4.0, and pyoptix 9.1.5. This is separate evidence
+from the NPA image's MuJoCo Warp 3.11.0 runtime.
+
+| Check | R580.173.02 | R595.112.13 |
+| --- | --- | --- |
+| Warp RGB/depth and moving box/mesh geometry | Passed on all eight GPUs | Passed on all eight GPUs |
+| Explicit native OptiX pipeline, traversal, launch, and rendered geometry | Expected unsupported-ABI rejection on all eight GPUs | Passed on all eight GPUs |
+| CUDA arithmetic | Passed on all eight GPUs | Passed on all eight GPUs |
+| EGL pixel rendering and GLX hardware context | Passed on one device | Passed on one device |
+| Vulkan and Docker driver visibility | Enumerated eight devices; Docker exposed graphics/OptiX libraries | Same checks passed |
+| Reboot persistence | Baseline boot verified | Second distinct boot, all-eight-GPU OptiX/CUDA, and rendered-output parity passed |
+
+Actual RGB/depth comparisons passed between the two Warp driver arms and
+between Warp and OptiX on R595. These checks establish this frozen standalone
+rendering configuration, not throughput, multi-node operation, or a customer's
+full application. Docker library visibility does not establish rendering in an
+NPA workbench container or Kubernetes GPU Operator delivery.
+
+Isaac Sim remains a separate acceptance gate. The single-camera 128×128 RTX
+probe passed initially with Isaac Sim 5.1.0.0 on R580, but later readback failed
+on both R595 and the R580 rollback; one R595 repeat also crashed during startup.
+Those results do not isolate a driver regression and do not qualify 5.1 for the
+upgrade. Isaac Sim 6.0.1.0 passed a single-camera RGB/depth and moving-geometry
+smoke on both R595 and the R580.173.02 rollback using the same separate
+experimental RTX camera probe. That narrow pass does not qualify Isaac Lab
+integrations or establish general Isaac compatibility.
+
+Rollback to the R580.173.02 comparison arm restored Warp output parity and
+the expected OptiX ABI rejection on all eight GPUs. The node's original
+R580.196.07 driver packages and APT preferences were then restored and verified
+after reboot, with the original persistent services running. All-eight-GPU
+Warp/CUDA, original-render comparisons, EGL/GLX, Vulkan enumeration, and Docker
+driver visibility checks passed again. Managed-image availability, private operator
+artifacts, Kubernetes canary selectors, and replacement-node reconciliation
+remain separate unqualified gates. Keep driver and application defaults in
+place until the intended owning delivery path and customer workloads pass.
 
 ## RTX rendering workload profile
 
