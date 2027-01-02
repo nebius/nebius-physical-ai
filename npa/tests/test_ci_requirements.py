@@ -114,7 +114,8 @@ def test_pillow_security_floor_and_client_python_requirement_agree() -> None:
         if canonicalize_name(Requirement(line).name) == "pillow"
     )
     assert Version("12.3.0") not in pillow.specifier
-    assert Version("13.0.0") in pillow.specifier
+    assert Version("13.0.0") not in pillow.specifier
+    assert Version("13.1.0") in pillow.specifier
     supported = SpecifierSet(project["requires-python"])
     assert Version("3.10") not in supported
     assert Version("3.11") in supported
