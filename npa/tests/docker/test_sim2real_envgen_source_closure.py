@@ -111,7 +111,7 @@ def test_envgen_lock_is_secure_complete_and_excludes_unneeded_tool_stacks():
     assert lines
     assert all(line.count("==") == 1 for line in lines)
     expected = {
-        "pillow==13.0.0",
+        "pillow==13.1.0",
         "fsspec==2026.6.0",
         "cryptography==50.0.2",
         "PyJWT==2.15.1",
