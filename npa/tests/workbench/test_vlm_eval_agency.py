@@ -44,12 +44,12 @@ SOURCE_SHA256 = (
     "18bf59b0feddb9b98802533e9188f0171c770d8415d8ffbe39642dceb1537341",
 )
 NORMALIZED_SHA256 = (
-    "a11e411b701ecace52c4d324a5603435bf6577633be91fcc2f776e16e45a58af",
-    "b687156a9d606c5410028c9f777387dd69cba0a25497bb03172c872f166fd6d8",
-    "48b41db30e7b272617db230aa1594e4d9c2c16ef826651acfcfb132c25e97df9",
-    "195af3fa11382ae0ce9f519d783cc3f36d7fdbfcf5ff49f4c0235a14793e0d20",
-    "02fa3ac1b6dcf65f160e67d64073c0f913cf3b30ab55bd10cf0f696185d5bfcc",
-    "bb1fa58e881d0083ffd35bf9461cc16dfdd9b119758f076db18597344de859a3",
+    "8c9a53201ea151bc205c6e413f1040464f10ab152762f64d2fda45b054911ba1",
+    "46c97d8ce8a067f61e38da08e0ec74233601a2d0850078261c9bb74d35c0c398",
+    "51845b6aa47dc2e2cee627851d0bb3544e627a2f3cab7e6dd040cb4c113484eb",
+    "4e0bb8530829264e605270b6a1bdac2a538ede06099760b710ee1dfc042e2c1c",
+    "abebf80d5c12c2dc9da9a7f3d701f04146ae0cd0949d8996a8673d7ac12aac77",
+    "d31373e883bd38f5f5325153c04a5d1af9ab4605efe0e50fa902734db265ed8f",
 )
 DECODED_RGB_SHA256 = (
     "883a518a5efbb4369fbd2cd68a283073f3abe47b9ae5ec04078ed00f503ed4cb",
@@ -93,6 +93,19 @@ def test_packaged_frames_are_exact_source_bytes() -> None:
         tuple(frame["decoded_rgb_sha256"] for frame in manifest["frames"])
         == DECODED_RGB_SHA256
     )
+
+
+def test_normalized_frames_bind_encoder_bytes_without_changing_rgb_pixels() -> None:
+    """Keep encoded-byte provenance and the frozen visual evidence independent."""
+    frames = vlm_eval.select_rollout_frames(
+        PACKAGED_FRAMES, frame_selection="sequence", max_frames=6
+    )
+    assert tuple(_sha256(frame.data) for frame in frames) == NORMALIZED_SHA256
+    decoded_hashes = []
+    for frame in frames:
+        with Image.open(BytesIO(frame.data)) as image:
+            decoded_hashes.append(_sha256(image.convert("RGB").tobytes()))
+    assert tuple(decoded_hashes) == DECODED_RGB_SHA256
 
 
 def test_isaac_agency_alias_measures_the_frozen_pair() -> None:

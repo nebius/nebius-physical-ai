@@ -17,6 +17,10 @@ tools no longer depend on the Ubuntu snapshot service. SkyPilot may still try
 optional APT updates; Ubuntu's mutually exclusive FUSE 3 package is not baked.
 NPA source is replaced from the new build revision. Parent layers retain the
 earlier public NPA revision; no runtime-fetched artifacts enter either image.
+The current source recipe also replaces the retained client's Pillow and
+PyArrow wheels with hash-pinned 13.1.0 and 26.0.1 releases to satisfy NPA's
+security floors. This source update does not change or requalify a published
+image digest.
 
 The repaired digest completed native reconstruction, Gaussian rendering and
 artifact verification on preemptible RTX PRO 6000. Its accepted evidence is
