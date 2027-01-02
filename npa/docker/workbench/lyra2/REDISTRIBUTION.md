@@ -15,6 +15,9 @@ copyright/license notices remain under `/usr/share/doc`; corresponding source
 packages are available from the same Ubuntu archive. Required SkyPilot startup
 tools no longer depend on the Ubuntu snapshot service. SkyPilot may still try
 optional APT updates; Ubuntu's mutually exclusive FUSE 3 package is not baked.
+Retired pool URLs for `wget` and `linux-libc-dev` use Launchpad's official
+primary-archive copies, verified against the same retained package SHA-256
+values. Their versions and installed bytes are unchanged.
 NPA source is replaced from the new build revision. Parent layers retain the
 earlier public NPA revision; no runtime-fetched artifacts enter either image.
 The current source recipe also replaces the retained client's Pillow and

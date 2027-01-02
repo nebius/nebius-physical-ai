@@ -87,7 +87,7 @@ def test_image_repairs_the_header_and_every_shipped_python_runtime():
 
     assert (
         "fec8e4a308c03cd98dace67370a8d5a8031c36741796065c9f6e3f9548ab0cd2 "
-        "https://security.ubuntu.com/ubuntu/pool/main/l/linux/"
+        "https://launchpadlibrarian.net/878101913/"
         "linux-libc-dev_6.8.0-147.147_amd64.deb"
     ) in bootstrap_lock
     assert "python3.12 -m pip install --no-cache-dir --no-deps --upgrade" in dockerfile
