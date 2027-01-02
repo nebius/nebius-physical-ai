@@ -1,14 +1,43 @@
 """Protect the Lyra bootstrap's runtime-only model and simulator boundary."""
 
 from pathlib import Path
+import re
 import subprocess
+import tomllib
+from urllib.parse import parse_qs, urlsplit
 
+from packaging.requirements import Requirement
+from packaging.utils import parse_wheel_filename
 import pytest
 
 from npa.workflows import lyra_stage
 
 ROOT = Path(__file__).resolve().parents[3]
 IMAGE = ROOT / "npa/docker/workbench/lyra2"
+
+
+def test_direct_client_wheels_satisfy_security_floors_and_lock_hashes():
+    """Check the install path actually used by the retained-parent recipe."""
+    dockerfile = (IMAGE / "Dockerfile").read_text()
+    lock = (IMAGE / "requirements.lock").read_text()
+    project = tomllib.loads((ROOT / "npa/pyproject.toml").read_text())["project"]
+    requirements = {
+        Requirement(item).name: Requirement(item) for item in project["dependencies"]
+    }
+    wheels = dict(re.findall(r'"(pillow|pyarrow|oauthlib) @ ([^\"]+)"', dockerfile))
+    assert set(wheels) == {"pillow", "pyarrow", "oauthlib"}
+    for package, url in wheels.items():
+        parsed = urlsplit(url)
+        name, version, _, _ = parse_wheel_filename(parsed.path.rsplit("/", 1)[-1])
+        assert name == package
+        assert version in requirements[package].specifier
+        (digest,) = parse_qs(parsed.fragment)["sha256"]
+        block = re.search(
+            rf"(?ms)^{package}=={re.escape(str(version))} .*?(?=^[A-Za-z0-9_.-]+==|\Z)",
+            lock,
+        )
+        assert block is not None
+        assert f"--hash=sha256:{digest}" in block.group()
 
 
 def test_entrypoint_preserves_argument_boundaries():
@@ -58,7 +87,7 @@ def test_image_repairs_the_header_and_every_shipped_python_runtime():
 
     assert (
         "fec8e4a308c03cd98dace67370a8d5a8031c36741796065c9f6e3f9548ab0cd2 "
-        "https://security.ubuntu.com/ubuntu/pool/main/l/linux/"
+        "https://launchpadlibrarian.net/878101913/"
         "linux-libc-dev_6.8.0-147.147_amd64.deb"
     ) in bootstrap_lock
     assert "python3.12 -m pip install --no-cache-dir --no-deps --upgrade" in dockerfile

@@ -54,6 +54,158 @@ defaults:
   allow_unsafe_nvswitch_operator: false
 ```
 
+## Driver-version compatibility trials
+
+A workload's minimum driver requirement does not qualify a newer branch for
+every tool on the node. NVIDIA's [OptiX 9.1 download requirements](https://developer.nvidia.com/designworks/optix/download)
+require R590 or newer. A successful CUDA or GLX/EGL/Vulkan health check alone
+does not prove that the workload actually rendered through OptiX.
+
+The current NPA MJLab image locks MuJoCo Warp 3.11.0 and does not include the
+OptiX extra. That upstream version has no OptiX backend; upgrading its host
+driver alone cannot enable this feature. Run the same separately pinned,
+OptiX-capable application runtime in both driver arms: Warp rendering as the
+R580 baseline, OptiX rejection as the expected negative control, and both
+backends on the candidate driver. Qualify that combination before proposing
+any NPA image or dependency update. Keep its results separate from the
+existing MJLab image's acceptance evidence.
+
+Driver selection has three different owners in NPA:
+
+- Managed-image nodes receive their driver through the provider's selected
+  image/preset. `managed_driver_preset` is not an arbitrary NVIDIA version.
+- The ordinary `rtx-rendering` profile uses the marketplace GPU Operator. Its
+  exact platform/preset override does not select a driver version.
+- The custom-driver/MIG path supplies the repository's component pins, including
+  `GPU_DRIVER_VERSION` in `npa/src/npa/cluster_backends/mig.py`. The direct Terraform
+  wrapper's `gpu_driver_version` variable also targets this custom-driver path;
+  changing it does not change the ordinary marketplace profile. In particular,
+  `TF_VAR_gpu_driver_version` does not select a new version on that profile.
+
+Inspect the actual node and its owning image, release, driver resources, and
+private Terraform inputs before deciding where to make an upgrade. An
+out-of-band driver replacement may be reconciled away by its owner or lost on
+node replacement. Do not change shared MIG pins merely to trial an OptiX
+workload on an independent RTX node. NPA currently exposes no per-node driver
+canary operation; `cluster up` is a provisioning/apply path, not that operation.
+
+Use this acceptance sequence for a proposed R580-to-R595 trial:
+
+1. Allocate a task-owned RTX PRO 6000 environment. Match the intended GPU
+   edition, operating system, kernel, container runtime, driver delivery method,
+   and workload image. A single-GPU test is preliminary evidence for an
+   eight-GPU node; it does not establish full-node or multi-node compatibility.
+2. Verify the exact candidate and rollback artifacts are retrievable from the
+   registry used by that delivery method. A public NVIDIA image being available
+   does not establish its presence in a private mirror or Nebius support for
+   the version. Record immutable image digests and package versions privately.
+3. Capture the R580 baseline: driver version on every visible GPU, CUDA
+   vectorAdd, GLX/EGL/Vulkan readiness, and the customer's actual rendering
+   workload. Pin the application, MuJoCo Warp, Warp, OptiX bindings, and assets
+   so the candidate test changes only the driver. Record the OptiX 9.1 ABI
+   rejection on R580 as an expected negative control, rather than a failing
+   CUDA/graphics baseline or an OptiX success through fallback.
+4. Put the control in a separate cluster, or under a separately owned driver
+   resource with verified, non-overlapping node selectors. The ordinary NPA
+   RTX profile selects by platform and preset, so identical nodes in its one
+   release are not independent driver arms. Neither `OnDelete` nor a taint
+   isolates driver versions when a control pod is later recreated.
+   Before an approved node disruption, inspect pods in **all namespaces** and
+   host GPU processes. Confirm the maintenance window and a named engineer who
+   can restore the baseline. Cordon the candidate during driver replacement;
+   restore its prior scheduling state only after its GPU stack is ready.
+   Keep the test cluster dedicated and explicitly target test workloads;
+   exclude jobs spanning the two driver versions. If a dedicated `NoSchedule`
+   trial taint is also needed, verify replacement operator DaemonSets and test
+   pods tolerate it before using it. Reusing `nvidia.com/gpu:NoSchedule` does
+   not isolate the trial from other GPU workloads that already tolerate it.
+   The built-in NPA health pods bind directly with `spec.nodeName`, bypassing
+   scheduler `NoSchedule` checks; their success does not prove that scheduled
+   test workloads or replacement driver pods tolerate a custom taint. Do not
+   use `NoExecute` to isolate a driver trial or treat a label alone as
+   scheduling isolation.
+5. Install the exact candidate through its owning delivery method. A marketplace
+   driver DaemonSet may use `OnDelete`, leaving the old driver pod running after
+   a successful release update. Follow the [Fleet maintenance guidance](../../skills/tools/fleet/SKILL.md)
+   for stale driver pods; replacing one is disruptive maintenance. After the
+   required GPU-stack restart or reboot, confirm the loaded version on every
+   GPU and repeat the same health and workload checks. The existing health gate
+   does not assert an expected candidate version. For MuJoCo Warp, request
+   OptiX explicitly, verify that the active backend is OptiX, and retain actual
+   rendered frames and native logs. A fallback to the Warp backend is a failed
+   OptiX test even if rendering completes. An NPA MJLab `eval --video` result
+   alone is not proof of the MuJoCo Warp OptiX backend.
+6. Exercise the customer's Isaac Sim/Isaac Lab versions when used, including
+   rendering or camera observations. A headless physics-only pass does not
+   establish RTX rendering compatibility. Record untested tools as unverified.
+7. Restore R580 through the same owner, restart as required, and repeat the
+   baseline checks. Verify the intended declarative pin and replacement-node
+   behavior before concluding rollback is reproducible. Retain full-node
+   qualification as a separate gate when the initial test used one GPU.
+
+For a native APT trial, a successful solver simulation is not proof that the
+package transition will complete. The R595 package names differ from R580;
+in a standalone trial, `libnvidia-cfg1` collided with a file still owned by
+`libnvidia-cfg1-580` despite a successful APT simulation. Retain a complete,
+verified package bundle for the candidate and rollback, inspect the obsolete
+package's dependants, and validate the plan again after staging the transition.
+Before rebooting, require a clean package audit, exact installed component
+versions, and the intended open module version resolved for the next boot's
+kernel. If the initramfs contains NVIDIA modules, require those to match too.
+After rebooting, confirm the loaded module version. A forced
+file overwrite is not evidence of a coherent driver installation. This host
+package procedure does not qualify the managed-image or GPU Operator path.
+
+Keep the evidence outside Git, including exact infrastructure identities, logs,
+image digests, source revisions, rendered artifacts, and pass/fail results for
+each phase. Promote only the narrowly qualified configuration after review;
+passing an experiment does not establish an official support commitment.
+If allocation, access, or a prerequisite fails, report the test as blocked and
+leave the existing driver defaults in place.
+
+### Standalone R595 experiment
+
+A January 2027 standalone native-APT experiment exercised one eight-GPU
+RTX PRO 6000 Blackwell Server Edition node with Ubuntu 24.04 and an NVIDIA
+6.11 kernel. It compared R580.173.02 with R595.112.13 using the same frozen
+MuJoCo Warp 4.2.0 development source, MuJoCo core 4.2.1 development build,
+Warp 1.20.1, warp-optix 0.4.0, and pyoptix 9.1.5. This is separate evidence
+from the NPA image's MuJoCo Warp 3.11.0 runtime.
+
+| Check | R580.173.02 | R595.112.13 |
+| --- | --- | --- |
+| Warp RGB/depth and moving box/mesh geometry | Passed on all eight GPUs | Passed on all eight GPUs |
+| Explicit native OptiX pipeline, traversal, launch, and rendered geometry | Expected unsupported-ABI rejection on all eight GPUs | Passed on all eight GPUs |
+| CUDA arithmetic | Passed on all eight GPUs | Passed on all eight GPUs |
+| EGL pixel rendering and GLX hardware context | Passed on one device | Passed on one device |
+| Vulkan and Docker driver visibility | Enumerated eight devices; Docker exposed graphics/OptiX libraries | Same checks passed |
+| Reboot persistence | Baseline boot verified | Second distinct boot, all-eight-GPU OptiX/CUDA, and rendered-output parity passed |
+
+Actual RGB/depth comparisons passed between the two Warp driver arms and
+between Warp and OptiX on R595. These checks establish this frozen standalone
+rendering configuration, not throughput, multi-node operation, or a customer's
+full application. Docker library visibility does not establish rendering in an
+NPA workbench container or Kubernetes GPU Operator delivery.
+
+Isaac Sim remains a separate acceptance gate. The single-camera 128×128 RTX
+probe passed initially with Isaac Sim 5.1.0.0 on R580, but later readback failed
+on both R595 and the R580 rollback; one R595 repeat also crashed during startup.
+Those results do not isolate a driver regression and do not qualify 5.1 for the
+upgrade. Isaac Sim 6.0.1.0 passed a single-camera RGB/depth and moving-geometry
+smoke on both R595 and the R580.173.02 rollback using the same separate
+experimental RTX camera probe. That narrow pass does not qualify Isaac Lab
+integrations or establish general Isaac compatibility.
+
+Rollback to the R580.173.02 comparison arm restored Warp output parity and
+the expected OptiX ABI rejection on all eight GPUs. The node's original
+R580.196.07 driver packages and APT preferences were then restored and verified
+after reboot, with the original persistent services running. All-eight-GPU
+Warp/CUDA, original-render comparisons, EGL/GLX, Vulkan enumeration, and Docker
+driver visibility checks passed again. Managed-image availability, private operator
+artifacts, Kubernetes canary selectors, and replacement-node reconciliation
+remain separate unqualified gates. Keep driver and application defaults in
+place until the intended owning delivery path and customer workloads pass.
+
 ## RTX rendering workload profile
 
 RTX rendering is the deliberate exception to the managed-image default. Use the

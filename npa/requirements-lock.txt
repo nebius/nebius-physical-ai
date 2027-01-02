@@ -29,7 +29,7 @@ packaging==26.3
 pandas==3.0.6
 paramiko==5.0.0
 pluggy==1.6.0
-pyarrow==25.0.1
+pyarrow==26.0.1
 pycparser==3.0
 pydantic==2.13.5
 pydantic_core==2.46.5

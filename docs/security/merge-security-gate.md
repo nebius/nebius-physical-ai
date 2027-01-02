@@ -110,8 +110,12 @@ The AnyIO floor is 4.14.2 for ordinary installs and the application lock, coveri
 [TLS hostname verification](https://github.com/advisories/GHSA-82r6-8w77-94w6)
 and [process-worker stderr hangs](https://github.com/advisories/GHSA-5p39-cfhj-2xmp).
 
-The client requires Python 3.11+ to use
-[Pillow 13's security fixes](https://pillow.readthedocs.io/en/stable/releasenotes/13.0.0.html).
+The client requires Python 3.11+ and
+[Pillow 13.1's security fixes](https://pillow.readthedocs.io/en/stable/releasenotes/13.1.0.html),
+including the ImageMath integer-overflow fix. PyArrow requires 26.0.1 or newer.
+CI constrains LangSmith, LangGraph SDK, and TensorDict to releases that no
+longer require vulnerable orjson; the generated lock retains those upstream
+dependency migrations rather than an advisory exception.
 The certifi floor is 2026.10.19, and CI also requires GitPython 3.2.1 and
 [OpenTelemetry API 1.45.2](https://github.com/open-telemetry/opentelemetry-python/security/advisories/GHSA-mf5v-w3w3-f6cg).
 Scanner and CI uv pins require 0.13.4 to remove the

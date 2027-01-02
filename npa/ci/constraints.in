@@ -21,3 +21,9 @@ opentelemetry-api>=1.45.2
 langgraph-checkpoint-sqlite>=3.1.2
 # Exclude PyASN1 releases affected by CVE-2026-119194 through CVE-2026-119197.
 pyasn1>=0.6.5
+# Use the upstream migration away from the unpatched orjson releases.
+langsmith>=0.18.4
+langgraph-sdk>=0.4.17
+tensordict>=0.16.0
+# Exercise the minimum fixed Arrow version used by the application lock.
+pyarrow==26.0.1

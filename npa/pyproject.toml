@@ -49,9 +49,10 @@ dependencies = [
     # Exclude OAuth transport versions affected by CVE-2026-49264/49265/49272.
     "oauthlib>=4.0.1",
     "numpy>=1.24",
-    "pyarrow>=23.0.1",
-    # Pillow 13 is the scanner-recognized secure line and requires Python 3.11.
-    "pillow>=13.0.0,<14.0",
+    # Exclude Arrow releases affected by CVE-2026-111497.
+    "pyarrow>=26.0.1",
+    # Require Pillow's ImageMath integer-overflow fixes (CVE-2026-137940).
+    "pillow>=13.1.0,<14.0",
     # MCAP writer for the lichtblick viewer's frames->MCAP export (pure-Python).
     # Upper bound is deliberate: mcap 1.4.0 trips mypy module discovery (see the
     # [tool.mypy] override) and the writer/reader pin the 1.x record API.
@@ -136,11 +137,11 @@ genesis = [
     "torchvision>=0.28.0",
     "tensorboard>=2.14",
     "numpy>=1.24",
-    "pyarrow>=23.0.1",
+    "pyarrow>=26.0.1",
 ]
 adapter = [
     "numpy>=1.24",
-    "pyarrow>=23.0.1",
+    "pyarrow>=26.0.1",
     # Trusted custom LeRobot extensions use the selected environment's build
     # tooling with --no-build-isolation; do not fetch a backend from archive
     # metadata at runtime.

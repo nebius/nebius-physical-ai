@@ -11,6 +11,12 @@ into the installed `npa` package. The
 [`frame-manifest.json`](../../../npa/src/npa/workbench/vlm_eval/fixtures/isaac_agency_calibration_v1/frame-manifest.json)
 pins source-file, normalized-PNG, and decoded-RGB SHA-256 values.
 
+The normalized-PNG hashes use Pillow 13.1.0's encoder. Its security update
+changed compressed PNG bytes, so those hashes were regenerated after verifying
+that all six source-file and decoded-RGB hashes remained identical. The image
+assets, structural thresholds, measurements, and paired verdicts are unchanged.
+Byte provenance remains exact; a different encoder requires revalidation.
+
 The red-object and light-gray-actor masks produce:
 
 | Frame | actor right edge | object left edge | horizontal gap | object bottom |

@@ -23,7 +23,8 @@ def test_supported_python_floor_matches_the_image_decoder():
         Requirement(d) for d in PROJECT["dependencies"] if d.startswith("pillow")
     )
     assert "12.3.0" not in pillow.specifier
-    assert "13.0.0" in pillow.specifier
+    assert "13.0.0" not in pillow.specifier
+    assert "13.1.0" in pillow.specifier
 
 
 @pytest.mark.parametrize(
