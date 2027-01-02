@@ -24,8 +24,8 @@ def test_direct_client_wheels_satisfy_security_floors_and_lock_hashes():
     requirements = {
         Requirement(item).name: Requirement(item) for item in project["dependencies"]
     }
-    wheels = dict(re.findall(r'"(pillow|pyarrow) @ ([^\"]+)"', dockerfile))
-    assert set(wheels) == {"pillow", "pyarrow"}
+    wheels = dict(re.findall(r'"(pillow|pyarrow|oauthlib) @ ([^\"]+)"', dockerfile))
+    assert set(wheels) == {"pillow", "pyarrow", "oauthlib"}
     for package, url in wheels.items():
         parsed = urlsplit(url)
         name, version, _, _ = parse_wheel_filename(parsed.path.rsplit("/", 1)[-1])
